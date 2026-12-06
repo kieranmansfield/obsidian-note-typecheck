@@ -54,7 +54,11 @@ export default class NoteTypecheckPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) as Partial<Settings>) }
+		const data = ((await this.loadData()) ?? {}) as Partial<Settings> & { typeKey?: string }
+		// 0.1.x stored a single `typeKey`
+		if (!data.typeKeys && data.typeKey) data.typeKeys = [data.typeKey]
+		delete data.typeKey
+		this.settings = { ...DEFAULT_SETTINGS, ...data }
 	}
 
 	async saveSettings(): Promise<void> {
@@ -62,7 +66,7 @@ export default class NoteTypecheckPlugin extends Plugin {
 	}
 
 	private get options(): CheckOptions {
-		return { typeKey: this.settings.typeKey, strictness: this.settings.strictness }
+		return { typeKeys: this.settings.typeKeys, strictness: this.settings.strictness }
 	}
 
 	private async loadSchema(): Promise<{ registry: Registry; errors: string[] } | null> {

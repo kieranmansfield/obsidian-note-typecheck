@@ -27,7 +27,7 @@ const SCHEMA = {
 }
 
 const { registry, errors } = parseSchema(SCHEMA)
-const OPTS: CheckOptions = { typeKey: 'type', strictness: 'standard' }
+const OPTS: CheckOptions = { typeKeys: ['type'], strictness: 'standard' }
 
 const check = (frontmatter: Frontmatter, path = 'Books/Dune.md', opts = OPTS) =>
 	checkNote({ path, frontmatter }, registry, opts)
@@ -161,12 +161,22 @@ describe('checkNote', () => {
 	})
 
 	it('normalises the type value', () => {
-		for (const t of [['book'], ' book', 'Book']) {
+		for (const [t, want] of [
+			[' book', 'book'],
+			['Book', 'book'],
+			[[' Book'], ['book']], // a list stays a list
+		]) {
 			const d = check({ ...BOOK, type: t }).find((x) => x.code === 'type-format')
-			expect(d?.fix).toMatchObject({ tier: 'safe', patch: { set: { type: 'book' } } })
+			expect(d?.fix).toMatchObject({ tier: 'safe', patch: { set: { type: want } } })
 		}
-		expect(codes({ ...BOOK, type: ['book', 'person'] })).toEqual(['invalid-type'])
+		expect(check({ ...BOOK, type: ['book'] })).toEqual([])
+		expect(codes({ ...BOOK, type: 3 })).toEqual(['invalid-type'])
 		expect(codes({ ...BOOK, type: 'bok' })).toEqual(['unknown-type'])
+		// unknown names in a list are reported, known ones still checked
+		expect(codes({ ...BOOK, type: ['bok', 'book'], rating: 9 })).toEqual([
+			'unknown-type',
+			'invalid-value',
+		])
 	})
 
 	it('flags wrong-typed values with safe fixes', () => {
@@ -225,10 +235,73 @@ describe('checkNote', () => {
 	})
 
 	it('uses the configured type key', () => {
-		const opts = { ...OPTS, typeKey: 'kind' }
+		const opts = { ...OPTS, typeKeys: ['kind'] }
 		const { type, ...rest } = BOOK
 		expect(check({ ...rest, kind: type }, undefined, opts)).toEqual([])
 		expect(codes({ ...rest, kind: type })).toEqual(['missing-type'])
+	})
+})
+
+describe('several types', () => {
+	const { registry: multi } = parseSchema({
+		zettel: {
+			strict: 'standard',
+			fields: { maturity: { enum: ['seedling', 'evergreen'] }, hub: { list: 'string' } },
+		},
+		domain: {
+			strict: 'strict',
+			fields: { hub: { link: true }, quick: { boolean: true, required: true } },
+			aliases: { maturity: 'stage', quick: ['fast'] },
+		},
+		comic: { fields: { issue: { number: true, required: true } } },
+		source: { fields: { format: { enum: ['comic', 'book'] }, title: 'string' } },
+	})
+	const run = (fm: Frontmatter, typeKeys = ['type']) =>
+		checkNote({ path: 'x.md', frontmatter: fm }, multi, { typeKeys, strictness: 'loose' })
+
+	it('merges fields of every listed type', () => {
+		expect(run({ type: ['zettel', 'domain'], maturity: 'seedling', quick: true })).toEqual([])
+		expect(run({ type: ['zettel', 'domain'], maturity: 'x' }).map((d) => d.code)).toEqual([
+			'invalid-value',
+			'missing-required',
+		])
+	})
+
+	it('lets the first type win a conflicting field, and says so', () => {
+		const ds = run({ type: ['zettel', 'domain'], hub: '[[A]]', quick: true })
+		expect(ds[0]).toMatchObject({ code: 'field-conflict', field: 'hub' })
+		// zettel declares hub as a list, so the link is wrapped, never flip-flopped
+		expect(ds[1].fix?.patch).toEqual({ set: { hub: ['[[A]]'] } })
+		const fm: Frontmatter = { type: ['zettel', 'domain'], hub: '[[A]]', quick: true }
+		fixSafe('x.md', fm, multi, { typeKeys: ['type'], strictness: 'loose' })
+		expect(fm.hub).toEqual(['[[A]]'])
+	})
+
+	it('uses the strictest strictness among the types', () => {
+		const ds = run({ type: ['zettel', 'domain'], quick: true, colour: 1 })
+		expect(ds.find((d) => d.code === 'unknown-field')?.severity).toBe('error')
+		expect(ds.find((d) => d.code === 'unknown-field')?.message).toContain('`zettel` or `domain`')
+	})
+
+	it('never treats a declared field of one type as an alias of another', () => {
+		expect(run({ type: ['zettel', 'domain'], maturity: 'seedling', quick: true })).toEqual([])
+		expect(run({ type: 'domain', fast: true }).map((d) => d.code)).toEqual(['alias'])
+	})
+
+	it('adds types from extra type keys, ignoring names the schema lacks', () => {
+		const keys = ['type', 'format']
+		expect(run({ type: 'source', format: 'comic' }, keys).map((d) => d.code)).toEqual([
+			'missing-required',
+		])
+		expect(run({ type: 'source', format: 'comic', issue: 1 }, keys)).toEqual([])
+		expect(run({ type: 'source', format: 'book' }, keys)).toEqual([]) // no `book` type: fine
+		expect(run({ type: 'source', format: 'novel' }, keys).map((d) => d.code)).toEqual([
+			'invalid-value', // still checked as source's `format` field
+		])
+		// a secondary key alone types the note
+		expect(run({ format: 'comic' }, keys).map((d) => d.code)).toEqual(['missing-required'])
+		// a secondary key not declared as a field is not "unknown"
+		expect(run({ type: 'comic', issue: 1, format: 'comic' }, ['type', 'format'])).toEqual([])
 	})
 })
 
@@ -250,7 +323,7 @@ describe('fixes', () => {
 		}
 		const applied = fixSafe('Books/Dune.md', fm, registry, OPTS)
 		expect(fm).toEqual({
-			type: 'book',
+			type: ['book'],
 			author: '[[Frank Herbert]]',
 			status: 'done',
 			rating: 5,

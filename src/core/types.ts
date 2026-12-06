@@ -57,7 +57,8 @@ export interface Diagnostic {
 }
 
 export interface CheckOptions {
-	typeKey: string
+	// First key is the note's own type; later keys (e.g. `format`) add types.
+	typeKeys: string[]
 	strictness: Strictness
 }
 

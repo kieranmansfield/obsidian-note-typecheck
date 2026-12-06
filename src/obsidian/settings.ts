@@ -4,7 +4,7 @@ import type NoteTypecheckPlugin from '../main'
 
 export interface Settings {
 	schemaPath: string
-	typeKey: string
+	typeKeys: string[]
 	strictness: Strictness
 	ignore: string[]
 	reportPath: string
@@ -12,13 +12,31 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
 	schemaPath: 'typecheck-schema.yaml',
-	typeKey: 'type',
+	typeKeys: ['type'],
 	strictness: 'standard',
 	ignore: [],
 	reportPath: 'Typecheck report.md',
 }
 
 type Key = keyof Settings
+
+const split = (text: string, sep: string) =>
+	text
+		.split(sep)
+		.map((part) => part.trim())
+		.filter(Boolean)
+
+/** Text from a settings control -> stored value. Empty falls back to the default. */
+const PARSE: { [K in Key]: (text: string) => Settings[K] } = {
+	schemaPath: (t) => t.trim() || DEFAULT_SETTINGS.schemaPath,
+	reportPath: (t) => t.trim() || DEFAULT_SETTINGS.reportPath,
+	typeKeys: (t) => {
+		const keys = [...new Set(split(t, ','))]
+		return keys.length ? keys : DEFAULT_SETTINGS.typeKeys
+	},
+	strictness: (t) => t as Strictness,
+	ignore: (t) => split(t, '\n'),
+}
 
 export class SettingsTab extends PluginSettingTab {
 	constructor(
@@ -36,9 +54,9 @@ export class SettingsTab extends PluginSettingTab {
 				control: { type: 'text', key: 'schemaPath', placeholder: DEFAULT_SETTINGS.schemaPath },
 			},
 			{
-				name: 'Type property',
-				desc: 'The frontmatter property that names a note’s type.',
-				control: { type: 'text', key: 'typeKey', placeholder: DEFAULT_SETTINGS.typeKey },
+				name: 'Type properties',
+				desc: 'Frontmatter properties that name a note’s types, comma-separated. The first is the note’s own type; others (e.g. format) add any schema type their value names.',
+				control: { type: 'text', key: 'typeKeys', placeholder: 'type, format' },
 			},
 			{
 				name: 'Strictness',
@@ -67,24 +85,14 @@ export class SettingsTab extends PluginSettingTab {
 	}
 
 	getControlValue(key: string): unknown {
-		const s = this.plugin.settings
-		return key === 'ignore' ? s.ignore.join('\n') : s[key as Key]
+		const value = this.plugin.settings[key as Key]
+		return Array.isArray(value) ? value.join(key === 'ignore' ? '\n' : ', ') : value
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
-		const s = this.plugin.settings
-		const text = String(value)
-		if (key === 'ignore') {
-			s.ignore = text
-				.split('\n')
-				.map((l) => l.trim())
-				.filter(Boolean)
-		} else if (key === 'strictness') {
-			s.strictness = text as Strictness
-		} else if (key === 'schemaPath' || key === 'typeKey' || key === 'reportPath') {
-			// empty falls back to the default rather than breaking every command
-			s[key] = text.trim() || DEFAULT_SETTINGS[key]
-		}
+		if (!Object.prototype.hasOwnProperty.call(PARSE, key)) return
+		const settings = this.plugin.settings as Record<Key, unknown>
+		settings[key as Key] = PARSE[key as Key](String(value))
 		await this.plugin.saveSettings()
 	}
 }

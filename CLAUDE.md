@@ -22,7 +22,7 @@ pnpm format
 - `src/core/`: pure TypeScript. **No `obsidian` imports.** Takes plain objects (the schema as `parseYaml` returns it, frontmatter as `metadataCache` returns it).
   - `types.ts`: data model (TypeDef, ValueSpec, Diagnostic, Fix, Patch)
   - `schema.ts`: `parseSchema(raw)` -> registry + schema errors
-  - `check.ts`: `checkValue`, `checkNote` -> diagnostics with optional fixes
+  - `check.ts`: `checkValue`, `checkNote` -> diagnostics with optional fixes; resolves every type a note names (list values, several type keys) and merges their fields, first declaration wins
   - `fixes.ts`: `applyPatch`, `fixSafe` (applies safe fixes to a fixed point)
   - `ignore.ts`: ignore globs; dot-paths always ignored
   - `report.ts`: markdown for the report note

@@ -1,6 +1,8 @@
 import type {
 	CheckOptions,
 	Diagnostic,
+	FieldDef,
+	Fix,
 	Frontmatter,
 	Note,
 	Registry,
@@ -10,7 +12,7 @@ import type {
 	ValueSpec,
 } from './types'
 
-export const IGNORE_KEY = 'type-ignore'
+const IGNORE_KEY = 'type-ignore'
 
 // Keys Obsidian itself uses; never "unknown" in any type.
 const BUILTIN_KEYS = ['tags', 'tag', 'aliases', 'alias', 'cssclasses', 'cssclass', 'position']
@@ -41,7 +43,7 @@ const ISO_DATE =
 	/^(\d{4})-(\d{2})-(\d{2})(?:T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
 const WIKILINK = /^\[\[[^[\]]+\]\]$/
 
-export function isEmpty(v: unknown): boolean {
+function isEmpty(v: unknown): boolean {
 	return (
 		v === undefined ||
 		v === null ||
@@ -187,179 +189,303 @@ function ignoredFields(fm: Frontmatter): Set<string> | 'all' {
 	return new Set()
 }
 
+const RANK: Record<Strictness, number> = { loose: 0, standard: 1, strict: 2 }
+
+/** Exact name, else a unique case-insensitive match, else null. */
+function resolveName(name: string, registry: Registry): string | null {
+	if (own(registry.types, name)) return name
+	const ci = Object.keys(registry.types).filter((t) => t.toLowerCase() === name.toLowerCase())
+	return ci.length === 1 ? ci[0] : null
+}
+
+// ---------- merging several types ----------
+
+interface Merged {
+	label: string // "`a` or `b`"
+	fields: Record<string, FieldDef>
+	aliases: Record<string, string>
+	strictness: Strictness | undefined
+	// field -> message, for fields two types declare differently
+	conflicts: Record<string, string>
+}
+
+function strictest(types: TypeDef[]): Strictness | undefined {
+	let best: Strictness | undefined
+	for (const { strictness } of types) {
+		if (strictness && (!best || RANK[strictness] > RANK[best])) best = strictness
+	}
+	return best
+}
+
+/** The first type to declare a field wins, so safe fixes can never undo each other. */
+function mergeFields(types: TypeDef[]) {
+	const fields: Record<string, FieldDef> = {}
+	const owner: Record<string, string> = {}
+	const conflicts: Record<string, string> = {}
+	for (const t of types) {
+		for (const [key, f] of Object.entries(t.fields)) {
+			const prev = own(fields, key)
+			if (!prev) {
+				fields[key] = { ...f }
+				owner[key] = t.name
+				continue
+			}
+			const differs = JSON.stringify(prev.spec) !== JSON.stringify(f.spec)
+			if (differs && !own(conflicts, key)) {
+				conflicts[key] =
+					`\`${key}\` is declared differently by \`${owner[key]}\` and \`${t.name}\`; checking it as \`${owner[key]}\` declares it.`
+			}
+			prev.required = prev.required || f.required
+			if (prev.default === undefined) prev.default = f.default
+		}
+	}
+	return { fields, conflicts }
+}
+
+function mergeAliases(types: TypeDef[], fields: Record<string, FieldDef>) {
+	const aliases: Record<string, string> = {}
+	for (const t of types) {
+		for (const [old, canonical] of Object.entries(t.aliases)) {
+			// a declared field of another type is never an old name
+			if (!own(aliases, old) && !own(fields, old)) aliases[old] = canonical
+		}
+	}
+	return aliases
+}
+
+function merge(types: TypeDef[]): Merged {
+	const { fields, conflicts } = mergeFields(types)
+	return {
+		label: types.map((t) => `\`${t.name}\``).join(' or '),
+		fields,
+		aliases: mergeAliases(types, fields),
+		strictness: strictest(types),
+		conflicts,
+	}
+}
+
+// ---------- resolving a note's types ----------
+
+function missingType(key: string, path: string, registry: Registry): Diagnostic[] {
+	const inferred = inferType(path, registry)
+	if (!inferred) return []
+	return [
+		{
+			severity: 'warning',
+			code: 'missing-type',
+			field: key,
+			message: `No \`${key}\`; the folder suggests \`${inferred}\`.`,
+			fix: {
+				tier: 'suggested',
+				label: `Set ${key} to ${inferred}`,
+				patch: { set: { [key]: inferred } },
+			},
+		},
+	]
+}
+
+/**
+ * Types named by one type key. The first key is the note's own, so problems
+ * there are reported; other keys (e.g. `format`) only add types the schema defines.
+ */
+function typesFromKey(
+	key: string,
+	raw: unknown,
+	isPrimary: boolean,
+	registry: Registry
+): { types: TypeDef[]; diags: Diagnostic[] } {
+	const list = Array.isArray(raw)
+	const names = (list ? raw : [raw]) as unknown[]
+	if (!names.every((n): n is string => typeof n === 'string')) {
+		const message = `\`${key}\` must be a type name or a list of them, got ${show(raw)}.`
+		const diags: Diagnostic[] = isPrimary
+			? [{ severity: 'error', code: 'invalid-type', field: key, message }]
+			: []
+		return { types: [], diags }
+	}
+
+	const resolved = names.map((n) => resolveName(n.trim(), registry))
+	const known = resolved.filter((n): n is string => n !== null)
+	const types = known.map((n) => registry.types[n])
+	if (!isPrimary) return { types, diags: [] }
+
+	const diags: Diagnostic[] = names
+		.filter((_, i) => resolved[i] === null)
+		.map((n) => ({
+			severity: 'error',
+			code: 'unknown-type',
+			field: key,
+			message: `Unknown type \`${n.trim()}\`.`,
+		}))
+	// Same shape (text or list), canonical spelling.
+	const fixed = list ? known : known[0]
+	if (!diags.length && show(fixed) !== show(raw)) {
+		diags.push({
+			severity: 'warning',
+			code: 'type-format',
+			field: key,
+			message: `\`${key}\` should be ${show(fixed)}, got ${show(raw)}.`,
+			fix: {
+				tier: 'safe',
+				label: `Set ${key} to ${show(fixed)}`,
+				patch: { set: { [key]: fixed } },
+			},
+		})
+	}
+	return { types, diags }
+}
+
+function resolveTypes(note: Note, fm: Frontmatter, registry: Registry, typeKeys: string[]) {
+	const diags: Diagnostic[] = []
+	const types: TypeDef[] = []
+	typeKeys.forEach((key, i) => {
+		const raw = fm[key]
+		if (isEmpty(raw)) {
+			if (i === 0) diags.push(...missingType(key, note.path, registry))
+			return
+		}
+		const r = typesFromKey(key, raw, i === 0, registry)
+		diags.push(...r.diags)
+		for (const t of r.types) if (!types.includes(t)) types.push(t)
+	})
+	return { types, diags }
+}
+
+// ---------- checking fields ----------
+
+interface Ctx {
+	fm: Frontmatter
+	type: Merged
+	strictness: Strictness
+}
+
+function checkAlias(key: string, value: unknown, canonical: string, { fm, type }: Ctx): Diagnostic {
+	if (isEmpty(value)) {
+		return {
+			severity: 'warning',
+			code: 'alias',
+			field: key,
+			message: `\`${key}\` is an empty old name for \`${canonical}\`.`,
+			fix: { tier: 'safe', label: `Remove empty ${key}`, patch: { delete: [key] } },
+		}
+	}
+	// Other non-empty names for the same field: canonical or sibling aliases.
+	const rivals = [canonical, ...Object.keys(type.aliases)].filter(
+		(k) => k !== key && (k === canonical || type.aliases[k] === canonical) && !isEmpty(fm[k])
+	)
+	if (rivals.length) {
+		return {
+			severity: 'warning',
+			code: 'alias-conflict',
+			field: key,
+			message: `\`${key}\` is an old name for \`${canonical}\`, and ${rivals.map((r) => `\`${r}\``).join(', ')} is also set.`,
+		}
+	}
+	return {
+		severity: 'warning',
+		code: 'alias',
+		field: key,
+		message: `\`${key}\` is an old name for \`${canonical}\`.`,
+		fix: {
+			tier: 'safe',
+			label: `Rename ${key} to ${canonical}`,
+			patch: { set: { [canonical]: value }, delete: [key] },
+		},
+	}
+}
+
+function checkUnknown(key: string, { type, strictness }: Ctx): Diagnostic[] {
+	const severity = UNKNOWN_SEVERITY[strictness]
+	if (!severity || BUILTIN_KEYS.includes(key)) return []
+	return [
+		{
+			severity,
+			code: 'unknown-field',
+			field: key,
+			message: `\`${key}\` is not a field of ${type.label}.`,
+		},
+	]
+}
+
+function checkField(key: string, value: unknown, field: FieldDef, { type }: Ctx): Diagnostic[] {
+	if (isEmpty(value)) return [] // reported as missing, if required
+	const diags: Diagnostic[] = []
+	const conflict = own(type.conflicts, key)
+	if (conflict)
+		diags.push({ severity: 'warning', code: 'field-conflict', field: key, message: conflict })
+	const r = checkValue(field.spec, value)
+	if (r.ok) return diags
+	const fix: Fix | undefined =
+		'fixed' in r
+			? {
+					tier: 'safe',
+					label: `Set ${key} to ${show(r.fixed)}`,
+					patch: { set: { [key]: r.fixed } },
+				}
+			: undefined
+	diags.push({
+		severity: 'error',
+		code: 'invalid-value',
+		field: key,
+		message: `\`${key}\`: ${r.message}`,
+		fix,
+	})
+	return diags
+}
+
+function checkPresent(key: string, value: unknown, ctx: Ctx): Diagnostic[] {
+	const canonical = own(ctx.type.aliases, key)
+	if (canonical) return [checkAlias(key, value, canonical, ctx)]
+	const field = own(ctx.type.fields, key)
+	return field ? checkField(key, value, field, ctx) : checkUnknown(key, ctx)
+}
+
+function checkMissing(key: string, field: FieldDef, { fm, type }: Ctx): Diagnostic[] {
+	if (!field.required || !isEmpty(fm[key])) return []
+	const viaAlias = Object.keys(type.aliases).some(
+		(old) => type.aliases[old] === key && !isEmpty(fm[old])
+	)
+	if (viaAlias) return []
+	const fix: Fix | undefined =
+		field.default !== undefined
+			? {
+					tier: 'suggested',
+					label: `Set ${key} to ${show(field.default)}`,
+					patch: { set: { [key]: field.default } },
+				}
+			: undefined
+	return [
+		{
+			severity: 'error',
+			code: 'missing-required',
+			field: key,
+			message: `Required field \`${key}\` is missing.`,
+			fix,
+		},
+	]
+}
+
 export function checkNote(note: Note, registry: Registry, options: CheckOptions): Diagnostic[] {
 	const fm = note.frontmatter ?? {}
 	const ignored = ignoredFields(fm)
 	if (ignored === 'all') return []
 
-	const { typeKey } = options
-	const diags: Diagnostic[] = []
-	const raw = fm[typeKey]
+	const typeKeys = options.typeKeys.length ? options.typeKeys : ['type']
+	const { types, diags } = resolveTypes(note, fm, registry, typeKeys)
+	if (!types.length) return diags // untyped notes are otherwise out of scope
 
-	// --- resolve the note's type ---
-	if (isEmpty(raw)) {
-		const inferred = inferType(note.path, registry)
-		if (inferred) {
-			diags.push({
-				severity: 'warning',
-				code: 'missing-type',
-				field: typeKey,
-				message: `No \`${typeKey}\`; the folder suggests \`${inferred}\`.`,
-				fix: {
-					tier: 'suggested',
-					label: `Set ${typeKey} to ${inferred}`,
-					patch: { set: { [typeKey]: inferred } },
-				},
-			})
-		}
-		// Untyped notes are otherwise out of scope.
-		return diags
-	}
+	const type = merge(types)
+	const ctx: Ctx = { fm, type, strictness: type.strictness ?? options.strictness }
+	// A type key is checked as a field only when some type declares it.
+	const skip = (key: string) =>
+		ignored.has(key) || key === IGNORE_KEY || (typeKeys.includes(key) && !own(type.fields, key))
 
-	let name: string
-	if (typeof raw === 'string') name = raw.trim()
-	else if (Array.isArray(raw) && raw.length === 1 && typeof raw[0] === 'string')
-		name = raw[0].trim()
-	else {
-		diags.push({
-			severity: 'error',
-			code: 'invalid-type',
-			field: typeKey,
-			message: `\`${typeKey}\` must be a single type name, got ${show(raw)}.`,
-		})
-		return diags
-	}
-
-	if (!own(registry.types, name)) {
-		const ci = Object.keys(registry.types).filter((t) => t.toLowerCase() === name.toLowerCase())
-		if (ci.length === 1) name = ci[0]
-		else {
-			diags.push({
-				severity: 'error',
-				code: 'unknown-type',
-				field: typeKey,
-				message: `Unknown type \`${name}\`.`,
-			})
-			return diags
-		}
-	}
-
-	if (raw !== name) {
-		diags.push({
-			severity: 'warning',
-			code: 'type-format',
-			field: typeKey,
-			message: `\`${typeKey}\` should be the plain name \`${name}\`, got ${show(raw)}.`,
-			fix: {
-				tier: 'safe',
-				label: `Set ${typeKey} to ${name}`,
-				patch: { set: { [typeKey]: name } },
-			},
-		})
-	}
-
-	const type = registry.types[name] // resolved above via own()
-	const strictness = type.strictness ?? options.strictness
-	const skip = (key: string) => ignored.has(key)
-
-	// --- present keys ---
 	for (const [key, value] of Object.entries(fm)) {
-		if (key === typeKey || key === IGNORE_KEY || skip(key)) continue
-
-		const canonical = own(type.aliases, key)
-		if (canonical) {
-			if (skip(canonical)) continue
-			// Other non-empty names for the same field: canonical or sibling aliases.
-			const rivals = [canonical, ...Object.keys(type.aliases)].filter(
-				(k) => k !== key && (k === canonical || type.aliases[k] === canonical) && !isEmpty(fm[k])
-			)
-			if (isEmpty(value)) {
-				diags.push({
-					severity: 'warning',
-					code: 'alias',
-					field: key,
-					message: `\`${key}\` is an empty old name for \`${canonical}\`.`,
-					fix: { tier: 'safe', label: `Remove empty ${key}`, patch: { delete: [key] } },
-				})
-			} else if (rivals.length) {
-				diags.push({
-					severity: 'warning',
-					code: 'alias-conflict',
-					field: key,
-					message: `\`${key}\` is an old name for \`${canonical}\`, and ${rivals.map((r) => `\`${r}\``).join(', ')} is also set.`,
-				})
-			} else {
-				diags.push({
-					severity: 'warning',
-					code: 'alias',
-					field: key,
-					message: `\`${key}\` is an old name for \`${canonical}\`.`,
-					fix: {
-						tier: 'safe',
-						label: `Rename ${key} to ${canonical}`,
-						patch: { set: { [canonical]: value }, delete: [key] },
-					},
-				})
-			}
-			continue
-		}
-
-		const field = own(type.fields, key)
-		if (!field) {
-			if (BUILTIN_KEYS.includes(key)) continue
-			const severity = UNKNOWN_SEVERITY[strictness]
-			if (severity) {
-				diags.push({
-					severity,
-					code: 'unknown-field',
-					field: key,
-					message: `\`${key}\` is not a field of \`${name}\`.`,
-				})
-			}
-			continue
-		}
-
-		if (isEmpty(value)) continue // handled as missing below
-		const r = checkValue(field.spec, value)
-		if (r.ok) continue
-		diags.push({
-			severity: 'error',
-			code: 'invalid-value',
-			field: key,
-			message: `\`${key}\`: ${r.message}`,
-			fix:
-				'fixed' in r
-					? {
-							tier: 'safe',
-							label: `Set ${key} to ${show(r.fixed)}`,
-							patch: { set: { [key]: r.fixed } },
-						}
-					: undefined,
-		})
+		if (skip(key) || ignored.has(own(type.aliases, key) ?? '')) continue
+		diags.push(...checkPresent(key, value, ctx))
 	}
-
-	// --- missing required fields ---
 	for (const [key, field] of Object.entries(type.fields)) {
-		if (!field.required || skip(key) || !isEmpty(fm[key])) continue
-		const viaAlias = Object.keys(type.aliases).some(
-			(old) => type.aliases[old] === key && !isEmpty(fm[old])
-		)
-		if (viaAlias) continue
-		diags.push({
-			severity: 'error',
-			code: 'missing-required',
-			field: key,
-			message: `Required field \`${key}\` is missing.`,
-			fix:
-				field.default !== undefined
-					? {
-							tier: 'suggested',
-							label: `Set ${key} to ${show(field.default)}`,
-							patch: { set: { [key]: field.default } },
-						}
-					: undefined,
-		})
+		if (!ignored.has(key)) diags.push(...checkMissing(key, field, ctx))
 	}
-
 	return diags
 }

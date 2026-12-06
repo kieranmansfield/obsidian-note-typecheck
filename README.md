@@ -34,6 +34,16 @@ book:
 
 Field kinds: `string`, `number`, `boolean`, `date`, `enum`, `link`, `list`.
 
+## Several types per note
+
+A note can have more than one type: `type: [domain, zettel]`. It is checked against all of them, as one merged set of fields:
+
+- A field declared by several types is checked the way the first type declares it. If the types disagree, the note gets a `field-conflict` warning (so safe fixes can never undo each other).
+- A field is required if any of the types requires it.
+- The strictest `strict:` among the types applies.
+
+**Type properties** (settings) can also list more than one property, e.g. `type, format`. The first is the note's own type: an unknown name there is an error, and folder inference fills it in. Later properties only add types the schema defines, so with a `comic` type in the schema, `format: comic` adds comic's fields, and `format: book` with no `book` type changes nothing.
+
 ## Escape hatch
 
 `type-ignore: [rating]` in a note's frontmatter skips those fields, like `@ts-ignore`. `type-ignore: true` skips the whole note.
@@ -47,7 +57,7 @@ Field kinds: `string`, `number`, `boolean`, `date`, `enum`, `link`, `list`.
 | `tags: sf` where a list is expected          | `[sf]`                  | yes                       |
 | `author: [[Jane]]` unquoted (a nested list)  | `"[[Jane]]"`            | yes                       |
 | `start_date:` (a declared alias)             | rename to `started`     | yes                       |
-| `type: [book]`, `type: Book`                 | `book`                  | yes                       |
+| `type: Book`, `type: [Book]`                 | `book`, `[book]`        | yes                       |
 | Missing required field with a `default`      | insert the default      | no (suggested)            |
 | Untyped note in a type's `folder`            | set the type            | no (suggested)            |
 | `started: 12/03/2024`, out-of-range, typos   | none: fix by hand       | no                        |
@@ -57,7 +67,7 @@ Undo: the core **File recovery** plugin keeps snapshots of changed files.
 ## Settings
 
 - **Schema file**: vault path of the YAML schema.
-- **Type property**: the frontmatter key that names the type (default `type`).
+- **Type properties**: the frontmatter keys that name a note's types, comma-separated (default `type`).
 - **Strictness**: `strict` (unknown fields are errors), `standard` (hints), `loose` (ignored).
 - **Ignore**: globs to skip (`Archive`, `**/Templates`). Dot-folders are always skipped.
 - **Report note**: where "Check vault" writes its report.
