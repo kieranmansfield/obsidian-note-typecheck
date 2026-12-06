@@ -1,0 +1,10 @@
+{
+	"id": "note-typecheck",
+	"name": "Note Typecheck",
+	"version": "0.1.0",
+	"minAppVersion": "1.13.0",
+	"description": "Type-check note frontmatter against a YAML schema, and fix what can be fixed safely.",
+	"author": "Kieran Mansfield",
+	"authorUrl": "https://kieranmansfield.com",
+	"isDesktopOnly": false
+}

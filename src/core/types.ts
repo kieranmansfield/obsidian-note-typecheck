@@ -1,0 +1,67 @@
+// Pure data model. No Obsidian imports anywhere under core/.
+
+export type Frontmatter = Record<string, unknown>
+
+export type Strictness = 'strict' | 'standard' | 'loose'
+
+export type ValueSpec =
+	| { kind: 'string' }
+	| { kind: 'boolean' }
+	| { kind: 'date' }
+	| { kind: 'number'; min?: number; max?: number }
+	| { kind: 'enum'; values: string[] }
+	// target: required type of the linked note (checked in a later build step)
+	| { kind: 'link'; target?: string }
+	| { kind: 'list'; of: ValueSpec }
+
+export interface FieldDef {
+	spec: ValueSpec
+	required: boolean
+	default?: unknown
+}
+
+export interface TypeDef {
+	name: string
+	folder?: string
+	strictness?: Strictness
+	fields: Record<string, FieldDef>
+	// old name -> canonical field name
+	aliases: Record<string, string>
+}
+
+export interface Registry {
+	types: Record<string, TypeDef>
+}
+
+export type Severity = 'error' | 'warning' | 'hint'
+
+export type FixTier = 'safe' | 'suggested' | 'manual'
+
+export interface Patch {
+	set?: Frontmatter
+	delete?: string[]
+}
+
+export interface Fix {
+	tier: Exclude<FixTier, 'manual'>
+	label: string
+	patch: Patch
+}
+
+export interface Diagnostic {
+	severity: Severity
+	code: string
+	message: string
+	field?: string
+	fix?: Fix
+}
+
+export interface CheckOptions {
+	typeKey: string
+	strictness: Strictness
+}
+
+export interface Note {
+	path: string
+	frontmatter: Frontmatter | undefined
+}

@@ -1,0 +1,366 @@
+import { describe, expect, it } from 'vitest'
+import { checkNote, checkValue, inferType } from '../src/core/check'
+import { applyPatch, fixSafe } from '../src/core/fixes'
+import { globToRegExp, isIgnored } from '../src/core/ignore'
+import { renderReport } from '../src/core/report'
+import { parseSchema } from '../src/core/schema'
+import type { CheckOptions, Frontmatter } from '../src/core/types'
+
+// The plan's example schema, as parseYaml returns it.
+const SCHEMA = {
+	book: {
+		folder: 'Books',
+		fields: {
+			author: { link: 'person', required: true },
+			status: { enum: ['to-read', 'reading', 'done'], default: 'to-read', required: true },
+			rating: { number: [1, 5] },
+			started: { date: true },
+			tags: { list: 'string' },
+			done: 'boolean',
+			title: 'string',
+			editors: { list: { link: true } },
+		},
+		aliases: { author: ['writer', 'by'], started: ['start_date'] },
+	},
+	person: { folder: 'People', strict: 'strict', fields: { born: { date: true } } },
+	'reading-list': { folder: 'Books/Lists' },
+}
+
+const { registry, errors } = parseSchema(SCHEMA)
+const OPTS: CheckOptions = { typeKey: 'type', strictness: 'standard' }
+
+const check = (frontmatter: Frontmatter, path = 'Books/Dune.md', opts = OPTS) =>
+	checkNote({ path, frontmatter }, registry, opts)
+const codes = (fm: Frontmatter, path?: string) => check(fm, path).map((d) => d.code)
+const BOOK = { type: 'book', author: '[[Frank Herbert]]', status: 'done' }
+
+describe('parseSchema', () => {
+	it('parses the example schema cleanly', () => {
+		expect(errors).toEqual([])
+		expect(registry.types.book.fields.rating.spec).toEqual({ kind: 'number', min: 1, max: 5 })
+		expect(registry.types.book.fields.author).toEqual({
+			spec: { kind: 'link', target: 'person' },
+			required: true,
+		})
+		expect(registry.types.book.fields.tags.spec).toEqual({ kind: 'list', of: { kind: 'string' } })
+		expect(registry.types.book.fields.editors.spec).toEqual({ kind: 'list', of: { kind: 'link' } })
+		expect(registry.types.book.aliases).toEqual({
+			writer: 'author',
+			by: 'author',
+			start_date: 'started',
+		})
+		expect(registry.types.person.strictness).toBe('strict')
+	})
+
+	it('accepts empty input', () => {
+		expect(parseSchema(null)).toEqual({ registry: { types: {} }, errors: [] })
+	})
+
+	it('reports bad entries and keeps the good ones', () => {
+		const r = parseSchema({
+			a: {
+				fields: {
+					ok: 'string',
+					two: { string: true, number: true },
+					bad: { number: 'x' },
+					e: { enum: [] },
+					nested: { list: { list: 'string' } },
+					weird: { date: true, colour: 'red' },
+				},
+				aliases: { ghost: ['g'], ok: 'ok' },
+				extra: 1,
+			},
+			b: 'nope',
+			c: { strict: 'very' },
+		})
+		expect(Object.keys(r.registry.types)).toEqual(['a', 'c'])
+		expect(Object.keys(r.registry.types.a.fields)).toEqual(['ok', 'weird'])
+		expect(r.errors).toHaveLength(10)
+		expect(parseSchema([1]).errors).toHaveLength(1)
+	})
+
+	it('supports open number ranges', () => {
+		const r = parseSchema({ t: { fields: { n: { number: [0, null] } } } })
+		expect(r.registry.types.t.fields.n.spec).toEqual({ kind: 'number', min: 0 })
+	})
+})
+
+describe('checkValue', () => {
+	const fixOf = (r: ReturnType<typeof checkValue>) => (!r.ok && 'fixed' in r ? r.fixed : 'NOFIX')
+
+	it('coerces numeric strings, respecting ranges', () => {
+		expect(checkValue({ kind: 'number' }, 4).ok).toBe(true)
+		expect(fixOf(checkValue({ kind: 'number' }, '4'))).toBe(4)
+		expect(fixOf(checkValue({ kind: 'number' }, ' -2.5 '))).toBe(-2.5)
+		expect(fixOf(checkValue({ kind: 'number', max: 5 }, '9'))).toBe('NOFIX')
+		expect(fixOf(checkValue({ kind: 'number', min: 1 }, 0))).toBe('NOFIX')
+		expect(fixOf(checkValue({ kind: 'number' }, 'four'))).toBe('NOFIX')
+		expect(fixOf(checkValue({ kind: 'number' }, ''))).toBe('NOFIX')
+	})
+
+	it('coerces boolean strings', () => {
+		expect(fixOf(checkValue({ kind: 'boolean' }, 'true'))).toBe(true)
+		expect(fixOf(checkValue({ kind: 'boolean' }, 'FALSE'))).toBe(false)
+		expect(fixOf(checkValue({ kind: 'boolean' }, 'yes'))).toBe('NOFIX')
+	})
+
+	it('coerces scalars to text', () => {
+		expect(fixOf(checkValue({ kind: 'string' }, 12))).toBe('12')
+		expect(fixOf(checkValue({ kind: 'string' }, { a: 1 }))).toBe('NOFIX')
+	})
+
+	it('accepts real ISO dates only', () => {
+		expect(checkValue({ kind: 'date' }, '2024-03-12').ok).toBe(true)
+		expect(checkValue({ kind: 'date' }, '2024-03-12T10:30').ok).toBe(true)
+		expect(checkValue({ kind: 'date' }, '2024-02-30').ok).toBe(false)
+		expect(fixOf(checkValue({ kind: 'date' }, '12/03/2024'))).toBe('NOFIX')
+	})
+
+	it('fixes enum case only when unambiguous', () => {
+		expect(fixOf(checkValue({ kind: 'enum', values: ['done'] }, 'Done'))).toBe('done')
+		expect(fixOf(checkValue({ kind: 'enum', values: ['1', '2'] }, 1))).toBe('1')
+		expect(fixOf(checkValue({ kind: 'enum', values: ['a', 'A'] }, 'a '))).toBe('NOFIX')
+		expect(fixOf(checkValue({ kind: 'enum', values: ['done'] }, 'dne'))).toBe('NOFIX')
+	})
+
+	it('quotes unquoted links', () => {
+		expect(checkValue({ kind: 'link' }, '[[Jane]]').ok).toBe(true)
+		expect(fixOf(checkValue({ kind: 'link' }, [['Jane']]))).toBe('[[Jane]]')
+		expect(fixOf(checkValue({ kind: 'link' }, 'Jane'))).toBe('NOFIX')
+		expect(fixOf(checkValue({ kind: 'link' }, ['Jane']))).toBe('NOFIX')
+	})
+
+	it('wraps scalars in lists and fixes items', () => {
+		const strings = { kind: 'list', of: { kind: 'string' } } as const
+		expect(checkValue(strings, ['a']).ok).toBe(true)
+		expect(fixOf(checkValue(strings, 'a'))).toEqual(['a'])
+		expect(fixOf(checkValue(strings, ['a', 2]))).toEqual(['a', '2'])
+		expect(fixOf(checkValue(strings, ['a', {}]))).toBe('NOFIX')
+		const links = { kind: 'list', of: { kind: 'link' } } as const
+		expect(fixOf(checkValue(links, [['A'], '[[B]]']))).toEqual(['[[A]]', '[[B]]'])
+		expect(fixOf(checkValue(links, [['A']]))).toEqual(['[[A]]'])
+	})
+})
+
+describe('checkNote', () => {
+	it('passes a valid note', () => {
+		expect(check({ ...BOOK, rating: 4, tags: ['sf'], aliases: ['x'], cssclasses: [] })).toEqual([])
+	})
+
+	it('ignores untyped notes outside typed folders', () => {
+		expect(check({ title: 1 }, 'Inbox/x.md')).toEqual([])
+		expect(check(undefined as unknown as Frontmatter, 'Inbox/x.md')).toEqual([])
+	})
+
+	it('suggests a type from the folder, longest folder first', () => {
+		const [d] = check({}, 'Books/Lists/2024.md')
+		expect(d.code).toBe('missing-type')
+		expect(d.fix).toMatchObject({ tier: 'suggested', patch: { set: { type: 'reading-list' } } })
+		expect(inferType('Books/Dune.md', registry)).toBe('book')
+		expect(inferType('Bookshelf/x.md', registry)).toBe(null)
+	})
+
+	it('normalises the type value', () => {
+		for (const t of [['book'], ' book', 'Book']) {
+			const d = check({ ...BOOK, type: t }).find((x) => x.code === 'type-format')
+			expect(d?.fix).toMatchObject({ tier: 'safe', patch: { set: { type: 'book' } } })
+		}
+		expect(codes({ ...BOOK, type: ['book', 'person'] })).toEqual(['invalid-type'])
+		expect(codes({ ...BOOK, type: 'bok' })).toEqual(['unknown-type'])
+	})
+
+	it('flags wrong-typed values with safe fixes', () => {
+		const ds = check({ ...BOOK, rating: '4', done: 'true', status: 'Done', tags: 'sf' })
+		expect(ds.map((d) => [d.field, d.fix?.tier, d.fix?.patch.set])).toEqual([
+			['status', 'safe', { status: 'done' }],
+			['rating', 'safe', { rating: 4 }],
+			['done', 'safe', { done: true }],
+			['tags', 'safe', { tags: ['sf'] }],
+		])
+	})
+
+	it('flags unfixable values without a fix', () => {
+		const ds = check({ ...BOOK, rating: 9, started: '12/03/2024', status: 'dne' })
+		expect(ds.map((d) => d.code)).toEqual(['invalid-value', 'invalid-value', 'invalid-value'])
+		expect(ds.every((d) => d.fix === undefined)).toBe(true)
+	})
+
+	it('renames declared aliases, unless both are set', () => {
+		const [d] = check({ ...BOOK, start_date: '2024-01-01' })
+		expect(d.code).toBe('alias')
+		expect(d.fix?.patch).toEqual({ set: { started: '2024-01-01' }, delete: ['start_date'] })
+		expect(codes({ ...BOOK, started: '2024-01-01', start_date: '2024-01-02' })).toEqual([
+			'alias-conflict',
+		])
+	})
+
+	it('counts a required field set via its alias as present', () => {
+		expect(codes({ type: 'book', writer: '[[X]]', status: 'done' })).toEqual(['alias'])
+	})
+
+	it('reports missing required fields, suggesting the default', () => {
+		const ds = check({ type: 'book' })
+		expect(ds.map((d) => [d.field, d.fix?.tier])).toEqual([
+			['author', undefined],
+			['status', 'suggested'],
+		])
+		expect(codes({ ...BOOK, author: '' })).toEqual(['missing-required'])
+	})
+
+	it('grades unknown fields by strictness', () => {
+		const fm = { ...BOOK, colour: 'red' }
+		expect(check(fm)[0].severity).toBe('hint')
+		expect(check(fm, undefined, { ...OPTS, strictness: 'strict' })[0].severity).toBe('error')
+		expect(check(fm, undefined, { ...OPTS, strictness: 'loose' })).toEqual([])
+		// per-type strictness wins over the global setting
+		const person = { type: 'person', colour: 'red' }
+		expect(check(person, 'People/x.md', { ...OPTS, strictness: 'loose' })[0].severity).toBe('error')
+	})
+
+	it('honours type-ignore', () => {
+		expect(check({ ...BOOK, rating: 'x', 'type-ignore': ['rating'] })).toEqual([])
+		expect(check({ ...BOOK, rating: 'x', 'type-ignore': 'rating' })).toEqual([])
+		expect(check({ type: 'book', 'type-ignore': true })).toEqual([])
+		expect(codes({ type: 'book', status: 'done', 'type-ignore': ['author'] })).toEqual([])
+	})
+
+	it('uses the configured type key', () => {
+		const opts = { ...OPTS, typeKey: 'kind' }
+		const { type, ...rest } = BOOK
+		expect(check({ ...rest, kind: type }, undefined, opts)).toEqual([])
+		expect(codes({ ...rest, kind: type })).toEqual(['missing-type'])
+	})
+})
+
+describe('fixes', () => {
+	it('applies patches', () => {
+		const fm: Frontmatter = { a: 1, b: 2 }
+		applyPatch(fm, { set: { c: 1 }, delete: ['a'] })
+		expect(fm).toEqual({ b: 2, c: 1 })
+	})
+
+	it('fixes everything safe, chaining alias rename then coercion', () => {
+		const fm: Frontmatter = {
+			type: ['Book'],
+			by: [['Frank Herbert']],
+			status: 'DONE',
+			rating: '5',
+			tags: 'sf',
+			started: '12/03/2024',
+		}
+		const applied = fixSafe('Books/Dune.md', fm, registry, OPTS)
+		expect(fm).toEqual({
+			type: 'book',
+			author: '[[Frank Herbert]]',
+			status: 'done',
+			rating: 5,
+			tags: ['sf'],
+			started: '12/03/2024', // ambiguous: left alone
+		})
+		expect(applied.every((f) => f.tier === 'safe')).toBe(true)
+		expect(applied.length).toBe(6)
+		expect(check(fm).map((d) => d.code)).toEqual(['invalid-value'])
+	})
+
+	it('never applies suggested fixes', () => {
+		const fm: Frontmatter = { type: 'book', author: '[[X]]' }
+		expect(fixSafe('Books/x.md', fm, registry, OPTS)).toEqual([])
+		expect(fm).toEqual({ type: 'book', author: '[[X]]' })
+		const untyped: Frontmatter = {}
+		expect(fixSafe('Books/x.md', untyped, registry, OPTS)).toEqual([])
+		expect(untyped).toEqual({})
+	})
+})
+
+describe('ignore globs', () => {
+	it('always ignores dot paths', () => {
+		expect(isIgnored('.trash/x.md', [])).toBe(true)
+		expect(isIgnored('a/.backup/x.md', [])).toBe(true)
+		expect(isIgnored('a/b.md', [])).toBe(false)
+	})
+
+	it('matches folders, stars and globstars', () => {
+		expect(isIgnored('Archive/2020/x.md', ['Archive'])).toBe(true)
+		expect(isIgnored('Archive/x.md', ['Archive/**'])).toBe(true)
+		expect(isIgnored('Archived/x.md', ['Archive'])).toBe(false)
+		expect(isIgnored('a/b/Templates/x.md', ['**/Templates'])).toBe(true)
+		expect(isIgnored('Templates/x.md', ['**/Templates'])).toBe(true)
+		expect(isIgnored('Daily/2024-01-01.md', ['Daily/*.md'])).toBe(true)
+		expect(isIgnored('Daily/sub/x.md', ['Daily/*.md'])).toBe(false)
+		expect(isIgnored('a.md', ['', '  '])).toBe(false)
+		expect(globToRegExp('a+b(1).md').test('a+b(1).md')).toBe(true)
+	})
+})
+
+describe('renderReport', () => {
+	it('lists problems per note, errors first', () => {
+		const md = renderReport(
+			[
+				{ path: 'b.md', diagnostics: check({ ...BOOK, rating: '4', colour: 'red' }) },
+				{ path: 'a.md', diagnostics: [] },
+			],
+			['x: bad'],
+			2
+		)
+		expect(md).toContain('Checked 2 notes: 1 errors, 0 warnings, 1 hints.')
+		expect(md).toContain('## Schema problems\n\n- x: bad')
+		expect(md).toContain('### [[b]]')
+		expect(md).not.toContain('[[a]]')
+		expect(md.indexOf('**error**')).toBeLessThan(md.indexOf('**hint**'))
+	})
+
+	it('says when all is well', () => {
+		expect(renderReport([], [], 0)).toContain('No problems found.')
+	})
+})
+
+describe('review regressions', () => {
+	it('never merges two aliases of one field', () => {
+		const fm: Frontmatter = { ...BOOK, start_date: '2024-01-01', begun: '2023-05-05' }
+		const { registry: r } = parseSchema({
+			book: { ...SCHEMA.book, aliases: { started: ['start_date', 'begun'] } },
+		})
+		expect(fixSafe('Books/x.md', fm, r, OPTS)).toEqual([])
+		expect(fm.start_date).toBe('2024-01-01')
+		expect(checkNote({ path: 'x.md', frontmatter: fm }, r, OPTS).map((d) => d.code)).toEqual([
+			'alias-conflict',
+			'alias-conflict',
+		])
+		// an empty alias is just removed, never written over a real value
+		const fm2: Frontmatter = { ...BOOK, start_date: '2024-01-01', begun: null }
+		fixSafe('Books/x.md', fm2, r, OPTS)
+		expect(fm2.started).toBe('2024-01-01')
+		expect('begun' in fm2).toBe(false)
+	})
+
+	it('ignores Object.prototype names', () => {
+		expect(codes({ ...BOOK, constructor: 'x', toString: 'y' })).toEqual([
+			'unknown-field',
+			'unknown-field',
+		])
+		expect(codes({ type: 'constructor' })).toEqual(['unknown-type'])
+	})
+
+	it('coerces numeric text only when exact', () => {
+		const r1 = checkValue({ kind: 'number' }, '9780306406157123')
+		const r2 = checkValue({ kind: 'number' }, '1e400')
+		expect(!r1.ok && 'fixed' in r1).toBe(false)
+		expect(!r2.ok && 'fixed' in r2).toBe(false)
+		expect(checkValue({ kind: 'number' }, '4.0')).toMatchObject({ fixed: 4 })
+	})
+
+	it('rejects impossible times', () => {
+		expect(checkValue({ kind: 'date' }, '2024-03-12T25:99').ok).toBe(false)
+		expect(checkValue({ kind: 'date' }, '2024-03-12T23:59:59Z').ok).toBe(true)
+	})
+
+	it('does not create links from report messages', () => {
+		const md = renderReport(
+			[{ path: 'b.md', diagnostics: check({ ...BOOK, author: 'Jane' }) }],
+			[],
+			1
+		)
+		expect(md).not.toContain('like [[Note]]')
+		expect(md).toContain('like \\[\\[Note]]')
+	})
+})
