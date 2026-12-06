@@ -42,6 +42,10 @@ export type FixTier = 'safe' | 'suggested' | 'manual'
 export interface Patch {
 	set?: Frontmatter
 	delete?: string[]
+	// merged into the note's `tags`, never replacing them
+	addTags?: string[]
+	// lines for the note body, just below the frontmatter (not applied by applyPatch)
+	body?: string[]
 }
 
 export interface Fix {
@@ -65,6 +69,15 @@ export interface CheckOptions {
 	// Offer to delete null, blank and empty-list properties, except `keepEmpty`.
 	removeEmpty?: boolean
 	keepEmpty?: string[]
+	// For these fields, an unknown enum value moves to the tag <prefix>/<field>/<value>.
+	invalidTag?: InvalidTag
+	// Move values that are only links or URLs, where the field takes neither, to the body.
+	linksToBody?: boolean
+}
+
+export interface InvalidTag {
+	prefix: string
+	fields: string[]
 }
 
 export interface Note {

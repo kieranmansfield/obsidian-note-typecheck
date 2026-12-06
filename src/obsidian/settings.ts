@@ -16,6 +16,9 @@ export interface Settings {
 	ignore: string[]
 	removeEmpty: boolean
 	keepEmpty: string[]
+	invalidTagFields: string[]
+	invalidTagPrefix: string
+	linksToBody: boolean
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -25,6 +28,9 @@ export const DEFAULT_SETTINGS: Settings = {
 	ignore: [],
 	removeEmpty: false,
 	keepEmpty: [],
+	invalidTagFields: [],
+	invalidTagPrefix: 'invalid',
+	linksToBody: false,
 }
 
 type Key = keyof Settings
@@ -46,6 +52,9 @@ const PARSE: { [K in Key]: (text: string) => Settings[K] } = {
 	ignore: (t) => split(t, '\n'),
 	removeEmpty: (t) => t === 'true',
 	keepEmpty: (t) => [...new Set(split(t, ','))],
+	invalidTagFields: (t) => [...new Set(split(t, ','))],
+	linksToBody: (t) => t === 'true',
+	invalidTagPrefix: (t) => t.trim().replace(/^#|\/+$/g, '') || DEFAULT_SETTINGS.invalidTagPrefix,
 }
 
 /** Every frontmatter property in the vault. ponytail: scans the metadata cache; no public API lists them. */
@@ -147,11 +156,30 @@ export class SettingsTab extends PluginSettingTab {
 				desc: 'Comma-separated. For properties another plugin writes empty on purpose, such as tasks.',
 				render: (setting) => this.propertyList(setting, 'keepEmpty', 'tasks, tasks-completed'),
 			},
+			{
+				name: 'Move invalid values to tags',
+				desc: 'Comma-separated properties. In these, a value not in the field’s allowed list (enum) moves to a tag as a safe fix: status: new-source becomes #invalid/status/new-source. Empty: off.',
+				render: (setting) => this.propertyList(setting, 'invalidTagFields', 'status'),
+			},
+			{
+				name: 'Invalid value tag',
+				desc: 'The tag group for moved values.',
+				control: { type: 'text', key: 'invalidTagPrefix', placeholder: 'invalid' },
+			},
+			{
+				name: 'Move invalid links to the note body',
+				desc: 'A property holding only links or URLs, where its field takes neither, moves below the frontmatter as a line like description: [[A]], [[B]], as a safe fix.',
+				control: { type: 'toggle', key: 'linksToBody' },
+			},
 		]
 	}
 
 	/** A comma-separated list of property names, with suggestions. */
-	private propertyList(setting: Setting, key: 'typeKeys' | 'keepEmpty', placeholder: string) {
+	private propertyList(
+		setting: Setting,
+		key: 'typeKeys' | 'keepEmpty' | 'invalidTagFields',
+		placeholder: string
+	) {
 		setting.addText((text) => {
 			text
 				.setPlaceholder(placeholder)

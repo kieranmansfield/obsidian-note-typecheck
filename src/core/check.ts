@@ -2,6 +2,7 @@ import type {
 	CheckOptions,
 	Diagnostic,
 	FieldDef,
+	InvalidTag,
 	Fix,
 	Frontmatter,
 	Note,
@@ -88,10 +89,11 @@ function checkSingle(spec: ValueSpec, v: unknown): ValueResult | null {
 	if (spec.kind === 'list' || !Array.isArray(v)) return null
 	// Unquoted [[A]] parses as [['A']]: the link check handles that.
 	if (spec.kind === 'link' && v.length === 1 && unquotedLink(v[0])) return null
-	if (v.length !== 1) return fail(`Expected a single value, got a list of ${v.length}.`)
+	const items = [...new Set(v)] // [a, a] is one value
+	if (items.length !== 1) return fail(`Expected a single value, got a list of ${items.length}.`)
 	const msg = `Expected a single value, got a list: ${show(v)}.`
-	const inner = checkValue(spec, v[0])
-	if (inner.ok) return fail(msg, v[0])
+	const inner = checkValue(spec, items[0])
+	if (inner.ok) return fail(msg, items[0])
 	return 'fixed' in inner ? fail(msg, inner.fixed) : fail(`${msg} ${inner.message}`)
 }
 
@@ -388,6 +390,83 @@ interface Ctx {
 	fm: Frontmatter
 	type: Merged
 	strictness: Strictness
+	invalidTag?: InvalidTag
+	linksToBody?: boolean
+}
+
+// ---------- invalid links to the body ----------
+
+const URL_TEXT = /^https?:\/\/\S+$/
+const isLinkText = (v: unknown) =>
+	typeof v === 'string' && (WIKILINK.test(v.trim()) || URL_TEXT.test(v.trim()))
+
+/** A value that is only links or URLs, in a field that takes neither: moved below the frontmatter. */
+function bodyFix(key: string, value: unknown, on?: boolean): Fix | undefined {
+	const items = Array.isArray(value) ? value : [value]
+	if (!on || !items.length || !items.every(isLinkText)) return undefined
+	const line = `${key}: ${items.map((i) => String(i).trim()).join(', ')}`
+	return {
+		tier: 'safe',
+		label: `Move ${key} to the note body`,
+		patch: { delete: [key], body: [line] },
+	}
+}
+
+// ---------- invalid values to tags ----------
+
+const isScalar = (v: unknown) =>
+	typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+
+/** "New Source!" -> "new-source": the characters a tag may hold. */
+const slug = (v: unknown) =>
+	String(v)
+		.trim()
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}_-]+/gu, '-')
+		.replace(/^-+|-+$/g, '')
+
+/**
+ * Moves unknown enum values to `<prefix>/<field>/<value>` tags, so nothing is lost.
+ * Only for enums: other kinds (links, dates, URLs) make poor tags.
+ */
+function tagFix(
+	key: string,
+	value: unknown,
+	spec: ValueSpec,
+	invalidTag?: InvalidTag
+): Fix | undefined {
+	if (!invalidTag?.fields.includes(key)) return undefined
+	const tag = (v: unknown) => (slug(v) ? `${invalidTag.prefix}/${key}/${slug(v)}` : null)
+	if (spec.kind === 'enum') {
+		const t = isScalar(value) ? tag(value) : null
+		if (!t) return undefined
+		return { tier: 'safe', label: `Move ${key} to #${t}`, patch: { delete: [key], addTags: [t] } }
+	}
+	if (spec.kind === 'list' && spec.of.kind === 'enum') return listTagFix(key, value, spec.of, tag)
+	return undefined
+}
+
+function listTagFix(
+	key: string,
+	value: unknown,
+	of: ValueSpec,
+	tag: (v: unknown) => string | null
+): Fix | undefined {
+	const keep: unknown[] = []
+	const moved: string[] = []
+	for (const item of Array.isArray(value) ? value : [value]) {
+		const r = checkValue(of, item)
+		const t = isScalar(item) ? tag(item) : null
+		if (r.ok || 'fixed' in r) keep.push(r.ok ? item : r.fixed)
+		else if (t) moved.push(t)
+		else return undefined
+	}
+	const patch = keep.length ? { set: { [key]: keep } } : { delete: [key] }
+	return {
+		tier: 'safe',
+		label: `Move ${moved.map((t) => `#${t}`).join(', ')} out of ${key}`,
+		patch: { ...patch, addTags: moved },
+	}
 }
 
 function checkAlias(key: string, value: unknown, canonical: string, { fm, type }: Ctx): Diagnostic {
@@ -438,7 +517,12 @@ function checkUnknown(key: string, { type, strictness }: Ctx): Diagnostic[] {
 	]
 }
 
-function checkField(key: string, value: unknown, field: FieldDef, { type }: Ctx): Diagnostic[] {
+function checkField(
+	key: string,
+	value: unknown,
+	field: FieldDef,
+	{ type, invalidTag, linksToBody }: Ctx
+): Diagnostic[] {
 	if (isEmpty(value)) return [] // reported as missing, if required
 	const diags: Diagnostic[] = []
 	const conflict = own(type.conflicts, key)
@@ -453,7 +537,7 @@ function checkField(key: string, value: unknown, field: FieldDef, { type }: Ctx)
 					label: `Set ${key} to ${show(r.fixed)}`,
 					patch: { set: { [key]: r.fixed } },
 				}
-			: undefined
+			: (tagFix(key, value, field.spec, invalidTag) ?? bodyFix(key, value, linksToBody))
 	diags.push({
 		severity: 'error',
 		code: 'invalid-value',
@@ -524,7 +608,13 @@ export function checkNote(note: Note, registry: Registry, options: CheckOptions)
 	diags.push(...checkEmpty(fm, options, handled))
 	if (!types.length) return diags // untyped notes are otherwise out of scope
 
-	const ctx: Ctx = { fm, type, strictness: type.strictness ?? options.strictness }
+	const ctx: Ctx = {
+		fm,
+		type,
+		strictness: type.strictness ?? options.strictness,
+		invalidTag: options.invalidTag,
+		linksToBody: options.linksToBody,
+	}
 	// A type key is checked as a field only when some type declares it.
 	const skip = (key: string) =>
 		ignored.has(key) || key === IGNORE_KEY || (typeKeys.includes(key) && !own(type.fields, key))

@@ -87,6 +87,8 @@ Undo: the core **File recovery** plugin keeps snapshots of changed files.
 - **Type properties**: the frontmatter keys that name a note's types, comma-separated (default `type`). Suggests property names used in the vault.
 - **Strictness**: `strict` (unknown fields are errors), `standard` (hints), `loose` (ignored).
 - **Ignore**: globs to skip (`Archive`, `**/Templates`). Dot-folders are always skipped.
+- **Move invalid values to tags**: properties to apply this to, comma-separated (e.g. `status`); empty is off. In those, a value outside the field's `enum` moves to a tag under **Invalid value tag** (default `invalid`) as a safe fix: `status: new-source` becomes `#invalid/status/new-source`. In a list only the bad items move. Non-enum fields are left for you.
+- **Move invalid links to the note body**: off by default. When on, a property holding only links or URLs, where its field takes neither (e.g. `description: ["[[A]]", "[[B]]"]`), is removed and written just below the frontmatter as `description: [[A]], [[B]]`, as a safe fix. The body is written first, so a failed write duplicates the links rather than losing them.
 - **Remove empty properties**: off by default. When on, properties with no value (empty, blank or `[]`) are hints with a safe fix that deletes them. **Keep these empty properties** lists ones to leave alone (e.g. `tasks`, which a task-count plugin writes empty).
 
 ## Development

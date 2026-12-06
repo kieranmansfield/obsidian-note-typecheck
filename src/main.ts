@@ -1,10 +1,10 @@
 import { Notice, normalizePath, parseYaml, Plugin, TFile } from 'obsidian'
 import { checkNote } from './core/check'
-import { fixSafe } from './core/fixes'
+import { fixSafe, insertBody } from './core/fixes'
 import { isIgnored } from './core/ignore'
 import { renderReport } from './core/report'
 import { parseSchema } from './core/schema'
-import type { CheckOptions, Frontmatter, Registry } from './core/types'
+import type { CheckOptions, Fix, Frontmatter, Registry } from './core/types'
 import { fixPreview, type PlannedFix, type Preview, PreviewModal } from './obsidian/fix-modal'
 import {
 	type PropertyType,
@@ -84,8 +84,10 @@ export default class NoteTypecheckPlugin extends Plugin {
 	}
 
 	private get options(): CheckOptions {
-		const { typeKeys, strictness, removeEmpty, keepEmpty } = this.settings
-		return { typeKeys, strictness, removeEmpty, keepEmpty }
+		const { typeKeys, strictness, removeEmpty, keepEmpty, invalidTagFields, linksToBody } =
+			this.settings
+		const invalidTag = { prefix: this.settings.invalidTagPrefix, fields: invalidTagFields }
+		return { typeKeys, strictness, removeEmpty, keepEmpty, invalidTag, linksToBody }
 	}
 
 	private async loadSchema(): Promise<{ registry: Registry; errors: string[] } | null> {
@@ -205,13 +207,9 @@ export default class NoteTypecheckPlugin extends Plugin {
 		onApplied: (fixed: Map<string, Frontmatter>) => Promise<void> = () => Promise.resolve()
 	): Promise<void> {
 		const fixed = new Map<string, Frontmatter>()
-		for (const { file } of plan) {
+		for (const { file, fixes } of plan) {
 			try {
-				// Re-derive fixes from the live frontmatter in case the note changed.
-				await this.app.fileManager.processFrontMatter(file, (fm: Frontmatter) => {
-					fixSafe(file.path, fm, registry, this.options)
-					fixed.set(file.path, structuredClone(fm))
-				})
+				fixed.set(file.path, await this.fixNote(file, fixes, registry))
 			} catch (e) {
 				console.error(`Note Typecheck: could not fix ${file.path}`, e)
 			}
@@ -219,6 +217,20 @@ export default class NoteTypecheckPlugin extends Plugin {
 		const failed = plan.length - fixed.size
 		new Notice(`Fixed ${fixed.size} notes` + (failed ? `; ${failed} failed (see console).` : '.'))
 		await onApplied(fixed)
+	}
+
+	/** Applies one note's safe fixes; returns its new frontmatter. */
+	private async fixNote(file: TFile, fixes: Fix[], registry: Registry): Promise<Frontmatter> {
+		// Body first: if the frontmatter write then fails, moved values are duplicated, never lost.
+		const lines = ([] as string[]).concat(...fixes.map((f) => f.patch.body ?? []))
+		if (lines.length) await this.app.vault.process(file, (text) => insertBody(text, lines))
+		let result: Frontmatter = {}
+		// Re-derive fixes from the live frontmatter in case the note changed.
+		await this.app.fileManager.processFrontMatter(file, (fm: Frontmatter) => {
+			fixSafe(file.path, fm, registry, this.options)
+			result = structuredClone(fm)
+		})
+		return result
 	}
 
 	// ponytail: no public API sets property types; Obsidian keeps them in

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { checkNote, checkValue, inferType } from '../src/core/check'
-import { applyPatch, fixSafe } from '../src/core/fixes'
+import { applyPatch, fixSafe, insertBody } from '../src/core/fixes'
 import { globToRegExp, isIgnored } from '../src/core/ignore'
 import { renderReport } from '../src/core/report'
 import { propertyTypes, typeChanges } from '../src/core/property-types'
@@ -97,6 +97,7 @@ describe('checkValue', () => {
 		expect(fixOf(checkValue(status, ['Done']))).toBe('done') // unwrap + case fix
 		expect(fixOf(checkValue(status, ['nope']))).toBe('NOFIX')
 		expect(fixOf(checkValue(status, ['review', 'done']))).toBe('NOFIX')
+		expect(fixOf(checkValue(status, ['done', 'done']))).toBe('done') // duplicates are one value
 		expect(fixOf(checkValue({ kind: 'number' }, ['3']))).toBe(3)
 		expect(fixOf(checkValue({ kind: 'link' }, ['[[A]]']))).toBe('[[A]]')
 		// unquoted [[A]] is still the nested-list case, not a list of one
@@ -564,5 +565,98 @@ describe('property types', () => {
 			{ property: 'authors', from: 'text', to: 'multitext' },
 			{ property: 'rating', from: undefined, to: 'number' },
 		])
+	})
+})
+
+describe('invalid values to tags', () => {
+	const { registry: reg } = parseSchema({
+		book: {
+			fields: {
+				status: { enum: ['read', 'next'] },
+				form: { list: { enum: ['physical', 'digital'] } },
+				rating: { number: [1, 5] },
+				condition: { enum: ['used'] },
+			},
+		},
+	})
+	const opts: CheckOptions = {
+		...OPTS,
+		invalidTag: { prefix: 'invalid', fields: ['status', 'form', 'rating'] },
+	}
+	const fixOf = (fm: Frontmatter, o = opts) =>
+		checkNote({ path: 'x.md', frontmatter: fm }, reg, o).find((d) => d.code === 'invalid-value')
+			?.fix
+
+	it('is off unless asked for', () => {
+		expect(fixOf({ type: 'book', status: 'new-source' }, OPTS)).toBeUndefined()
+		// condition is an enum, but not one of the chosen fields
+		expect(fixOf({ type: 'book', condition: 'new' })).toBeUndefined()
+	})
+
+	it('moves an unknown enum value to a tag', () => {
+		expect(fixOf({ type: 'book', status: 'New Source!' })).toMatchObject({
+			tier: 'safe',
+			label: 'Move status to #invalid/status/new-source',
+			patch: { delete: ['status'], addTags: ['invalid/status/new-source'] },
+		})
+	})
+
+	it('moves only the bad items of a list, keeping fixable ones', () => {
+		expect(fixOf({ type: 'book', form: ['digital-kindle', 'Physical'] })?.patch).toEqual({
+			set: { form: ['physical'] },
+			addTags: ['invalid/form/digital-kindle'],
+		})
+	})
+
+	it('leaves non-enum fields and lists-for-one-value alone', () => {
+		expect(fixOf({ type: 'book', rating: 9 })).toBeUndefined()
+		expect(fixOf({ type: 'book', status: ['read', 'next'] })).toBeUndefined()
+	})
+
+	it('adds to existing tags, also when several move at once', () => {
+		const fm: Frontmatter = { type: 'book', status: 'x', form: ['y'], tags: 'keep' }
+		fixSafe('x.md', fm, reg, opts)
+		expect(fm).toEqual({ type: 'book', tags: ['keep', 'invalid/status/x', 'invalid/form/y'] })
+	})
+})
+
+describe('invalid links to the body', () => {
+	const { registry: reg } = parseSchema({
+		hub: {
+			fields: { description: 'string', tasks: { number: true }, status: { enum: ['done'] } },
+		},
+	})
+	const opts: CheckOptions = { ...OPTS, linksToBody: true }
+	const fixOf = (fm: Frontmatter, o = opts) =>
+		checkNote({ path: 'x.md', frontmatter: fm }, reg, o).find((d) => d.code === 'invalid-value')
+			?.fix
+
+	it('is off unless asked for', () => {
+		expect(fixOf({ type: 'hub', description: ['[[A]]', '[[B]]'] }, OPTS)).toBeUndefined()
+	})
+
+	it('moves links and URLs a field does not take to the body', () => {
+		expect(fixOf({ type: 'hub', description: ['[[A]]', '[[B]]'] })).toMatchObject({
+			tier: 'safe',
+			label: 'Move description to the note body',
+			patch: { delete: ['description'], body: ['description: [[A]], [[B]]'] },
+		})
+		expect(fixOf({ type: 'hub', tasks: ['https://a.example'] })?.patch).toEqual({
+			delete: ['tasks'],
+			body: ['tasks: https://a.example'],
+		})
+	})
+
+	it('leaves anything that is not all links alone', () => {
+		expect(fixOf({ type: 'hub', description: ['[[A]]', 'plain'] })).toBeUndefined()
+		expect(fixOf({ type: 'hub', status: 'nope' })).toBeUndefined()
+	})
+
+	it('inserts lines after the frontmatter, with a blank line', () => {
+		expect(insertBody('---\na: 1\n---\n# Title\n', ['x: [[A]]'])).toBe(
+			'---\na: 1\n---\n\nx: [[A]]\n\n# Title\n'
+		)
+		expect(insertBody('---\na: 1\n---\n\nText', ['x'])).toBe('---\na: 1\n---\n\nx\n\nText')
+		expect(insertBody('No frontmatter', ['x'])).toBe('x\n\nNo frontmatter')
 	})
 })
