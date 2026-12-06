@@ -100,11 +100,22 @@ export default class NoteTypecheckPlugin extends Plugin {
 	async checkVault(): Promise<void> {
 		const schema = await this.loadSchema()
 		if (!schema) return
+		await this.writeReport(schema)
+		// The report only lists problems; offer the safe ones straight away,
+		// and rewrite the report once they are applied so it is not stale.
+		this.offerFixes(schema.registry, false, (fixed) => this.writeReport(schema, fixed))
+	}
+
+	/** `fixed`: frontmatter just written, which the metadata cache may not have caught up with. */
+	private async writeReport(
+		schema: { registry: Registry; errors: string[] },
+		fixed = new Map<string, Frontmatter>()
+	): Promise<void> {
 		const notes = this.notes()
 		const results = notes.map((f) => ({
 			path: f.path,
 			diagnostics: checkNote(
-				{ path: f.path, frontmatter: this.frontmatter(f) },
+				{ path: f.path, frontmatter: fixed.get(f.path) ?? this.frontmatter(f) },
 				schema.registry,
 				this.options
 			),
@@ -124,41 +135,52 @@ export default class NoteTypecheckPlugin extends Plugin {
 
 	async fixAllSafe(): Promise<void> {
 		const schema = await this.loadSchema()
-		if (!schema) return
-		const { registry } = schema
+		if (schema) this.offerFixes(schema.registry, true)
+	}
 
+	/** Dry run of every safe fix, then a preview that applies them only on confirm. */
+	private offerFixes(
+		registry: Registry,
+		noticeIfNone: boolean,
+		onApplied: (fixed: Map<string, Frontmatter>) => Promise<void> = () => Promise.resolve()
+	): void {
+		const plan = this.planFixes(registry)
+		if (plan.length) {
+			new FixModal(this.app, plan, () => this.applyFixes(plan, registry, onApplied)).open()
+		} else if (noticeIfNone) new Notice('No safe fixes to apply.')
+	}
+
+	private planFixes(registry: Registry): PlannedFix[] {
 		const plan: PlannedFix[] = []
 		for (const file of this.notes()) {
-			const fm = this.frontmatter(file)
-			if (!fm) continue
 			// Dry run on a copy. structuredClone keeps Infinity/NaN, which JSON would turn into null.
-			const copy = structuredClone(fm)
+			const copy = structuredClone(this.frontmatter(file) ?? {})
 			const fixes = fixSafe(file.path, copy, registry, this.options)
 			if (fixes.length) plan.push({ file, fixes })
 		}
-		if (!plan.length) {
-			new Notice('No safe fixes to apply.')
-			return
-		}
+		return plan
+	}
 
-		new FixModal(this.app, plan, async () => {
-			let failed = 0
-			for (const { file } of plan) {
-				try {
-					// Re-derive fixes from the live frontmatter in case the note changed.
-					await this.app.fileManager.processFrontMatter(file, (fm: Frontmatter) => {
-						fixSafe(file.path, fm, registry, this.options)
-					})
-				} catch (e) {
-					failed++
-					console.error(`Note Typecheck: could not fix ${file.path}`, e)
-				}
+	private async applyFixes(
+		plan: PlannedFix[],
+		registry: Registry,
+		onApplied: (fixed: Map<string, Frontmatter>) => Promise<void> = () => Promise.resolve()
+	): Promise<void> {
+		const fixed = new Map<string, Frontmatter>()
+		for (const { file } of plan) {
+			try {
+				// Re-derive fixes from the live frontmatter in case the note changed.
+				await this.app.fileManager.processFrontMatter(file, (fm: Frontmatter) => {
+					fixSafe(file.path, fm, registry, this.options)
+					fixed.set(file.path, structuredClone(fm))
+				})
+			} catch (e) {
+				console.error(`Note Typecheck: could not fix ${file.path}`, e)
 			}
-			const done = plan.length - failed
-			new Notice(
-				failed ? `Fixed ${done} notes; ${failed} failed (see console).` : `Fixed ${done} notes.`
-			)
-		}).open()
+		}
+		const failed = plan.length - fixed.size
+		new Notice(`Fixed ${fixed.size} notes` + (failed ? `; ${failed} failed (see console).` : '.'))
+		await onApplied(fixed)
 	}
 
 	async createExampleSchema(): Promise<void> {

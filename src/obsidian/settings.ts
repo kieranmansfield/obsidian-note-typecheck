@@ -1,4 +1,10 @@
-import { App, PluginSettingTab, type SettingDefinitionItem } from 'obsidian'
+import {
+	AbstractInputSuggest,
+	App,
+	PluginSettingTab,
+	type SettingDefinitionItem,
+	type TFile,
+} from 'obsidian'
 import type { Strictness } from '../core/types'
 import type NoteTypecheckPlugin from '../main'
 
@@ -38,6 +44,52 @@ const PARSE: { [K in Key]: (text: string) => Settings[K] } = {
 	ignore: (t) => split(t, '\n'),
 }
 
+/** Every frontmatter property in the vault. ponytail: scans the metadata cache; no public API lists them. */
+function vaultProperties(app: App): string[] {
+	const names = new Set<string>()
+	for (const file of app.vault.getMarkdownFiles()) {
+		const fm = app.metadataCache.getFileCache(file)?.frontmatter ?? {}
+		Object.keys(fm).forEach((key) => names.add(key))
+	}
+	return [...names].sort()
+}
+
+/** Suggests property names for the last entry of a comma-separated list. */
+class PropertySuggest extends AbstractInputSuggest<string> {
+	private names: string[] | null = null
+
+	constructor(
+		app: App,
+		private input: HTMLInputElement
+	) {
+		super(app, input)
+	}
+
+	protected getSuggestions(query: string): string[] {
+		this.names ??= vaultProperties(this.app)
+		const parts = query.split(',').map((p) => p.trim())
+		const last = parts.pop()!.toLowerCase()
+		return this.names.filter((n) => n.toLowerCase().includes(last) && !parts.includes(n))
+	}
+
+	renderSuggestion(name: string, el: HTMLElement): void {
+		el.setText(name)
+	}
+
+	selectSuggestion(name: string): void {
+		const parts = this.input.value.split(',').map((p) => p.trim())
+		parts[parts.length - 1] = name
+		this.setValue(parts.join(', '))
+		this.input.dispatchEvent(new Event('input'))
+		this.close()
+	}
+}
+
+const extension =
+	(...exts: string[]) =>
+	(file: TFile) =>
+		exts.includes(file.extension)
+
 export class SettingsTab extends PluginSettingTab {
 	constructor(
 		app: App,
@@ -51,12 +103,25 @@ export class SettingsTab extends PluginSettingTab {
 			{
 				name: 'Schema file',
 				desc: 'Vault path of the YAML file that defines your note types.',
-				control: { type: 'text', key: 'schemaPath', placeholder: DEFAULT_SETTINGS.schemaPath },
+				control: {
+					type: 'file',
+					key: 'schemaPath',
+					placeholder: DEFAULT_SETTINGS.schemaPath,
+					filter: extension('yaml', 'yml'),
+				},
 			},
 			{
 				name: 'Type properties',
 				desc: 'Frontmatter properties that name a note’s types, comma-separated. The first is the note’s own type; others (e.g. format) add any schema type their value names.',
-				control: { type: 'text', key: 'typeKeys', placeholder: 'type, format' },
+				render: (setting) => {
+					setting.addText((text) => {
+						text
+							.setPlaceholder('type, format')
+							.setValue(this.plugin.settings.typeKeys.join(', '))
+							.onChange((v) => this.setControlValue('typeKeys', v))
+						new PropertySuggest(this.app, text.inputEl)
+					})
+				},
 			},
 			{
 				name: 'Strictness',
@@ -79,7 +144,12 @@ export class SettingsTab extends PluginSettingTab {
 			{
 				name: 'Report note',
 				desc: 'Where the check vault command writes its report.',
-				control: { type: 'text', key: 'reportPath', placeholder: DEFAULT_SETTINGS.reportPath },
+				control: {
+					type: 'file',
+					key: 'reportPath',
+					placeholder: DEFAULT_SETTINGS.reportPath,
+					filter: extension('md'),
+				},
 			},
 		]
 	}
