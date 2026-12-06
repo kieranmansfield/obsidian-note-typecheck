@@ -305,6 +305,49 @@ describe('several types', () => {
 	})
 })
 
+describe('common fields', () => {
+	const { registry: reg, errors: errs } = parseSchema({
+		common: {
+			fields: { icon: 'string', tasks: { number: [0, null] }, hub: 'string' },
+			aliases: { icon: ['emoji'] },
+		},
+		zettel: { fields: { hub: { list: 'string' } } },
+	})
+	const run = (fm: Frontmatter) =>
+		checkNote({ path: 'x.md', frontmatter: fm }, reg, { typeKeys: ['type'], strictness: 'strict' })
+
+	it('is not a type', () => {
+		expect(errs).toEqual([])
+		expect(Object.keys(reg.types)).toEqual(['zettel'])
+		expect(run({ type: 'common' }).map((d) => d.code)).toEqual(['unknown-type'])
+	})
+
+	it('applies to every typed note', () => {
+		expect(run({ type: 'zettel', icon: 'book', tasks: null })).toEqual([])
+		expect(run({ type: 'zettel', tasks: '3' })[0].fix?.patch).toEqual({ set: { tasks: 3 } })
+		expect(run({ type: 'zettel', emoji: 'x' }).map((d) => d.code)).toEqual(['alias'])
+	})
+
+	it('yields to a type that declares the same field, without a conflict', () => {
+		const ds = run({ type: 'zettel', hub: 'a' })
+		expect(ds.map((d) => d.code)).toEqual(['invalid-value'])
+		expect(ds[0].fix?.patch).toEqual({ set: { hub: ['a'] } })
+	})
+
+	it("never blocks a type's old name", () => {
+		const { registry: r } = parseSchema({
+			common: { fields: { author: 'string' } },
+			book: { fields: { authors: { list: 'string' } }, aliases: { authors: ['author'] } },
+		})
+		const ds = checkNote({ path: 'x.md', frontmatter: { type: 'book', author: ['A'] } }, r, OPTS)
+		expect(ds.map((d) => d.code)).toEqual(['alias'])
+	})
+
+	it('rejects folder and strict', () => {
+		expect(parseSchema({ common: { folder: 'X', strict: 'loose' } }).errors).toHaveLength(2)
+	})
+})
+
 describe('fixes', () => {
 	it('applies patches', () => {
 		const fm: Frontmatter = { a: 1, b: 2 }

@@ -7,6 +7,8 @@ export interface SchemaResult {
 
 const SCALARS = ['string', 'number', 'boolean', 'date'] as const
 const KINDS = [...SCALARS, 'enum', 'link', 'list']
+// Reserved top-level key: fields shared by every type, not a type itself.
+const COMMON = 'common'
 const STRICTNESS: Strictness[] = ['strict', 'standard', 'loose']
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -25,11 +27,19 @@ export function parseSchema(raw: unknown): SchemaResult {
 		return { registry: { types }, errors: ['Schema must be a map of type names to definitions.'] }
 	}
 
+	const registry: Registry = { types }
 	for (const [name, def] of Object.entries(raw)) {
-		const type = parseType(name, def, (msg) => errors.push(`${name}: ${msg}`))
-		if (type) types[name] = type
+		const err = (msg: string) => errors.push(`${name}: ${msg}`)
+		const type = parseType(name, def, err)
+		if (!type) continue
+		if (name !== COMMON) types[name] = type
+		else {
+			if (type.folder) err('`folder` does not apply to common fields.')
+			if (type.strictness) err('`strict` does not apply to common fields.')
+			registry.common = type
+		}
 	}
-	return { registry: { types }, errors }
+	return { registry, errors }
 }
 
 function parseType(name: string, def: unknown, err: (msg: string) => void): TypeDef | null {

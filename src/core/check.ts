@@ -253,12 +253,17 @@ function mergeAliases(types: TypeDef[], fields: Record<string, FieldDef>) {
 	return aliases
 }
 
-function merge(types: TypeDef[]): Merged {
+/** Common fields fill in what no type declares; a type's own declaration wins, silently. */
+function merge(types: TypeDef[], common?: TypeDef): Merged {
 	const { fields, conflicts } = mergeFields(types)
+	const aliases = mergeAliases(common ? [...types, common] : types, fields)
+	for (const [key, f] of Object.entries(common?.fields ?? {})) {
+		if (!own(fields, key) && !own(aliases, key)) fields[key] = f
+	}
 	return {
 		label: types.map((t) => `\`${t.name}\``).join(' or '),
 		fields,
-		aliases: mergeAliases(types, fields),
+		aliases,
 		strictness: strictest(types),
 		conflicts,
 	}
@@ -474,7 +479,7 @@ export function checkNote(note: Note, registry: Registry, options: CheckOptions)
 	const { types, diags } = resolveTypes(note, fm, registry, typeKeys)
 	if (!types.length) return diags // untyped notes are otherwise out of scope
 
-	const type = merge(types)
+	const type = merge(types, registry.common)
 	const ctx: Ctx = { fm, type, strictness: type.strictness ?? options.strictness }
 	// A type key is checked as a field only when some type declares it.
 	const skip = (key: string) =>

@@ -34,6 +34,17 @@ book:
 
 Field kinds: `string`, `number`, `boolean`, `date`, `enum`, `link`, `list`.
 
+### Common fields
+
+`common` is reserved: its fields and aliases apply to every typed note, so plugin-managed keys need declaring only once. A type that declares the same field wins. `folder` and `strict` do not apply to it.
+
+```yaml
+common:
+  fields:
+    icon: string
+    obsidianUIMode: { enum: [source, preview] }
+```
+
 ## Several types per note
 
 A note can have more than one type: `type: [domain, zettel]`. It is checked against all of them, as one merged set of fields:

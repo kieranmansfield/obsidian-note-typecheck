@@ -31,6 +31,8 @@ export interface TypeDef {
 
 export interface Registry {
 	types: Record<string, TypeDef>
+	// Top-level `common:` in the schema: fields every typed note may have.
+	common?: TypeDef
 }
 
 export type Severity = 'error' | 'warning' | 'hint'
