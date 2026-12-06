@@ -5,7 +5,13 @@ import { isIgnored } from './core/ignore'
 import { renderReport } from './core/report'
 import { parseSchema } from './core/schema'
 import type { CheckOptions, Frontmatter, Registry } from './core/types'
-import { FixModal, type PlannedFix } from './obsidian/fix-modal'
+import { fixPreview, type PlannedFix, type Preview, PreviewModal } from './obsidian/fix-modal'
+import {
+	type PropertyType,
+	propertyTypes,
+	type TypeChange,
+	typeChanges,
+} from './core/property-types'
 import { REPORT_VIEW, type Report, ReportView } from './obsidian/report-view'
 import { DEFAULT_SETTINGS, type Settings, SettingsTab } from './obsidian/settings'
 
@@ -50,6 +56,11 @@ export default class NoteTypecheckPlugin extends Plugin {
 			callback: () => this.fixAllSafe(),
 		})
 		this.addCommand({
+			id: 'set-property-types',
+			name: 'Set property types from schema',
+			callback: () => this.setPropertyTypes(),
+		})
+		this.addCommand({
 			id: 'create-example-schema',
 			name: 'Create example schema',
 			callback: () => this.createExampleSchema(),
@@ -73,7 +84,8 @@ export default class NoteTypecheckPlugin extends Plugin {
 	}
 
 	private get options(): CheckOptions {
-		return { typeKeys: this.settings.typeKeys, strictness: this.settings.strictness }
+		const { typeKeys, strictness, removeEmpty, keepEmpty } = this.settings
+		return { typeKeys, strictness, removeEmpty, keepEmpty }
 	}
 
 	private async loadSchema(): Promise<{ registry: Registry; errors: string[] } | null> {
@@ -170,7 +182,9 @@ export default class NoteTypecheckPlugin extends Plugin {
 	): void {
 		const plan = this.planFixes(registry)
 		if (plan.length) {
-			new FixModal(this.app, plan, () => this.applyFixes(plan, registry, onApplied)).open()
+			new PreviewModal(this.app, fixPreview(plan), () =>
+				this.applyFixes(plan, registry, onApplied)
+			).open()
 		} else if (noticeIfNone) new Notice('No safe fixes to apply.')
 	}
 
@@ -207,6 +221,54 @@ export default class NoteTypecheckPlugin extends Plugin {
 		await onApplied(fixed)
 	}
 
+	// ponytail: no public API sets property types; Obsidian keeps them in
+	// <config>/types.json and reloads it when the file changes.
+	private get typesPath(): string {
+		return normalizePath(`${this.app.vault.configDir}/types.json`)
+	}
+
+	private async readTypes(): Promise<{ types?: Record<string, string> }> {
+		const { adapter } = this.app.vault
+		if (!(await adapter.exists(this.typesPath))) return {}
+		return JSON.parse(await adapter.read(this.typesPath)) as { types?: Record<string, string> }
+	}
+
+	private async currentTypes(): Promise<Record<string, string> | null> {
+		try {
+			return (await this.readTypes()).types ?? {}
+		} catch (e) {
+			new Notice(`Could not read ${this.typesPath}: ${errorText(e)}`)
+			return null
+		}
+	}
+
+	/** Sets each declared property's Obsidian type (List, Text, ...) so none is left on Automatic. */
+	async setPropertyTypes(): Promise<void> {
+		const schema = await this.loadSchema()
+		if (!schema) return
+		const { types, conflicts } = propertyTypes(schema.registry)
+		const current = await this.currentTypes()
+		if (!current) return
+		const changes = typeChanges(types, current)
+		if (!changes.length) new Notice('Property types already match the schema.')
+		else
+			new PreviewModal(this.app, typesPreview(changes, conflicts), () =>
+				this.writeTypes(types, changes.length)
+			).open()
+	}
+
+	private async writeTypes(types: Record<string, PropertyType>, count: number): Promise<void> {
+		try {
+			// Re-read: Obsidian may have changed it since the preview.
+			const data = await this.readTypes()
+			data.types = { ...data.types, ...types }
+			await this.app.vault.adapter.write(this.typesPath, JSON.stringify(data, null, 2))
+			new Notice(`Set ${count} property types.`)
+		} catch (e) {
+			new Notice(`Could not write ${this.typesPath}: ${errorText(e)}`)
+		}
+	}
+
 	async createExampleSchema(): Promise<void> {
 		const path = normalizePath(this.settings.schemaPath)
 		if (this.app.vault.getAbstractFileByPath(path)) {
@@ -219,5 +281,35 @@ export default class NoteTypecheckPlugin extends Plugin {
 		} catch (e) {
 			new Notice(`Could not create ${path}: ${e instanceof Error ? e.message : String(e)}`)
 		}
+	}
+}
+
+const TYPE_NAMES: Record<string, string> = {
+	text: 'Text',
+	multitext: 'List',
+	number: 'Number',
+	checkbox: 'Checkbox',
+	date: 'Date',
+	datetime: 'Date & time',
+}
+
+const typeName = (type: string | undefined) => (type ? (TYPE_NAMES[type] ?? type) : 'Automatic')
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+function typesPreview(changes: TypeChange[], conflicts: string[]): Preview {
+	const groups = [
+		{
+			heading: 'Changes',
+			items: changes.map((c) => `${c.property}: ${typeName(c.from)} → ${typeName(c.to)}`),
+		},
+	]
+	if (conflicts.length) {
+		groups.push({ heading: 'Left alone: the schema types disagree', items: conflicts })
+	}
+	return {
+		title: 'Set property types',
+		summary: `${changes.length} properties get the type their schema field implies.`,
+		groups,
 	}
 }

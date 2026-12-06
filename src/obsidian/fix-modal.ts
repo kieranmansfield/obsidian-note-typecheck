@@ -6,11 +6,17 @@ export interface PlannedFix {
 	fixes: Fix[]
 }
 
-/** Dry run: lists every safe fix, applies only on confirm. */
-export class FixModal extends Modal {
+export interface Preview {
+	title: string
+	summary: string
+	groups: { heading: string; items: string[] }[]
+}
+
+/** Dry run: lists every change, applies only on confirm. */
+export class PreviewModal extends Modal {
 	constructor(
 		app: App,
-		private plan: PlannedFix[],
+		private preview: Preview,
 		private onApply: () => Promise<void>
 	) {
 		super(app)
@@ -18,17 +24,14 @@ export class FixModal extends Modal {
 
 	onOpen(): void {
 		const { contentEl } = this
-		const total = this.plan.reduce((n, p) => n + p.fixes.length, 0)
-		this.setTitle('Fix all safe problems')
-		contentEl.createEl('p', {
-			text: `${total} fixes in ${this.plan.length} notes. The core File recovery plugin keeps snapshots if you need to undo.`,
-		})
+		this.setTitle(this.preview.title)
+		contentEl.createEl('p', { text: this.preview.summary })
 
 		const list = contentEl.createDiv({ cls: 'note-typecheck-fix-list' })
-		for (const { file, fixes } of this.plan) {
-			list.createEl('strong', { text: file.path })
+		for (const { heading, items } of this.preview.groups) {
+			list.createEl('strong', { text: heading })
 			const ul = list.createEl('ul')
-			for (const fix of fixes) ul.createEl('li', { text: fix.label })
+			for (const item of items) ul.createEl('li', { text: item })
 		}
 
 		new Setting(contentEl)
@@ -47,5 +50,17 @@ export class FixModal extends Modal {
 
 	onClose(): void {
 		this.contentEl.empty()
+	}
+}
+
+export function fixPreview(plan: PlannedFix[]): Preview {
+	const total = plan.reduce((n, p) => n + p.fixes.length, 0)
+	return {
+		title: 'Fix all safe problems',
+		summary: `${total} fixes in ${plan.length} notes. The core File recovery plugin keeps snapshots if you need to undo.`,
+		groups: plan.map(({ file, fixes }) => ({
+			heading: file.path,
+			items: fixes.map((f) => f.label),
+		})),
 	}
 }

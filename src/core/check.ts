@@ -80,93 +80,119 @@ function checkRange(n: number, spec: { min?: number; max?: number }): string | n
 	return null
 }
 
-export function checkValue(spec: ValueSpec, v: unknown): ValueResult {
+/**
+ * A list where one value is expected. A list of one is unwrapped (and its item fixed, if
+ * that is safe); null when the value is not such a list.
+ */
+function checkSingle(spec: ValueSpec, v: unknown): ValueResult | null {
+	if (spec.kind === 'list' || !Array.isArray(v)) return null
+	// Unquoted [[A]] parses as [['A']]: the link check handles that.
+	if (spec.kind === 'link' && v.length === 1 && unquotedLink(v[0])) return null
+	if (v.length !== 1) return fail(`Expected a single value, got a list of ${v.length}.`)
+	const msg = `Expected a single value, got a list: ${show(v)}.`
+	const inner = checkValue(spec, v[0])
+	if (inner.ok) return fail(msg, v[0])
+	return 'fixed' in inner ? fail(msg, inner.fixed) : fail(`${msg} ${inner.message}`)
+}
+
+function checkString(v: unknown): ValueResult {
+	if (typeof v === 'string') return OK
+	const coerce = typeof v === 'number' || typeof v === 'boolean'
+	return fail(`Expected text, got ${show(v)}.`, coerce ? String(v) : undefined)
+}
+
+function checkNumber(spec: { min?: number; max?: number }, v: unknown): ValueResult {
+	if (typeof v === 'number' && Number.isFinite(v)) {
+		const range = checkRange(v, spec)
+		return range ? fail(range) : OK
+	}
+	if (typeof v !== 'string' || !NUMERIC.test(v.trim())) {
+		return fail(`Expected a number, got ${show(v)}.`)
+	}
+	const n = Number(v.trim())
+	if (!Number.isFinite(n) || significantDigits(v) > 15) {
+		return fail(`Expected a number, got the text ${show(v)} (too large to convert exactly).`)
+	}
+	const range = checkRange(n, spec)
+	return range ? fail(range) : fail(`Expected a number, got the text ${show(v)}.`, n)
+}
+
+function checkBoolean(v: unknown): ValueResult {
+	if (typeof v === 'boolean') return OK
+	if (typeof v === 'string' && /^(true|false)$/i.test(v.trim())) {
+		return fail(
+			`Expected true or false, got the text ${show(v)}.`,
+			v.trim().toLowerCase() === 'true'
+		)
+	}
+	return fail(`Expected true or false, got ${show(v)}.`)
+}
+
+function checkDate(v: unknown): ValueResult {
+	if (typeof v === 'string' && validDate(v.trim())) {
+		return v === v.trim() ? OK : fail(`Date has stray whitespace.`, v.trim())
+	}
+	// Other formats (12/03/2024) are locale-ambiguous: no safe fix.
+	return fail(`Expected a date like 2024-03-12, got ${show(v)}.`)
+}
+
+function checkEnum(values: string[], v: unknown): ValueResult {
+	if (typeof v === 'string' && values.includes(v)) return OK
+	const want = String(v).trim().toLowerCase()
+	const scalar = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+	const match = scalar ? values.filter((e) => e.toLowerCase() === want) : []
+	const msg = `Expected one of ${values.join(', ')}; got ${show(v)}.`
+	return match.length === 1 ? fail(msg, match[0]) : fail(msg)
+}
+
+function checkLink(v: unknown): ValueResult {
+	if (typeof v === 'string' && WIKILINK.test(v.trim())) {
+		return v === v.trim() ? OK : fail('Link has stray whitespace.', v.trim())
+	}
+	const fixed = Array.isArray(v) && v.length === 1 ? unquotedLink(v[0]) : null
+	if (fixed) return fail('Link must be quoted, or YAML reads it as a nested list.', fixed)
+	return fail(`Expected a link like [[Note]], got ${show(v)}.`)
+}
+
+function checkList(of: ValueSpec, v: unknown): ValueResult {
+	const wrapped = !Array.isArray(v)
+	const items: unknown[] = wrapped ? [v] : (v as unknown[])
+	const fixed: unknown[] = []
+	let problem: string | null = null
+	let fixable = true
+	items.forEach((item, i) => {
+		const link = of.kind === 'link' ? unquotedLink(item) : null
+		const r = link ? fail('Link must be quoted.', link) : checkValue(of, item)
+		if (r.ok) return void fixed.push(item)
+		problem = problem ?? (wrapped ? r.message : `Item ${i + 1}: ${r.message}`)
+		fixable = fixable && 'fixed' in r
+		fixed.push('fixed' in r ? r.fixed : item)
+	})
+	if (problem === null) return wrapped ? fail(`Expected a list, got ${show(v)}.`, fixed) : OK
+	return fixable ? fail(problem, fixed) : fail(problem)
+}
+
+function checkKind(spec: ValueSpec, v: unknown): ValueResult {
 	switch (spec.kind) {
 		case 'string':
-			if (typeof v === 'string') return OK
-			if (typeof v === 'number' || typeof v === 'boolean') {
-				return fail(`Expected text, got ${show(v)}.`, String(v))
-			}
-			return fail(`Expected text, got ${show(v)}.`)
-
-		case 'number': {
-			if (typeof v === 'number' && Number.isFinite(v)) {
-				const range = checkRange(v, spec)
-				return range ? fail(range) : OK
-			}
-			if (typeof v === 'string' && NUMERIC.test(v.trim())) {
-				const n = Number(v.trim())
-				if (!Number.isFinite(n) || significantDigits(v) > 15) {
-					return fail(`Expected a number, got the text ${show(v)} (too large to convert exactly).`)
-				}
-				const range = checkRange(n, spec)
-				return range ? fail(range) : fail(`Expected a number, got the text ${show(v)}.`, n)
-			}
-			return fail(`Expected a number, got ${show(v)}.`)
-		}
-
+			return checkString(v)
+		case 'number':
+			return checkNumber(spec, v)
 		case 'boolean':
-			if (typeof v === 'boolean') return OK
-			if (typeof v === 'string' && /^(true|false)$/i.test(v.trim())) {
-				return fail(
-					`Expected true or false, got the text ${show(v)}.`,
-					v.trim().toLowerCase() === 'true'
-				)
-			}
-			return fail(`Expected true or false, got ${show(v)}.`)
-
+			return checkBoolean(v)
 		case 'date':
-			if (typeof v === 'string' && validDate(v.trim())) {
-				return v === v.trim() ? OK : fail(`Date has stray whitespace.`, v.trim())
-			}
-			// Other formats (12/03/2024) are locale-ambiguous: no safe fix.
-			return fail(`Expected a date like 2024-03-12, got ${show(v)}.`)
-
-		case 'enum': {
-			if (typeof v === 'string' && spec.values.includes(v)) return OK
-			const want = String(v).trim().toLowerCase()
-			const match =
-				typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
-					? spec.values.filter((e) => e.toLowerCase() === want)
-					: []
-			const msg = `Expected one of ${spec.values.join(', ')}; got ${show(v)}.`
-			return match.length === 1 ? fail(msg, match[0]) : fail(msg)
-		}
-
-		case 'link': {
-			if (typeof v === 'string' && WIKILINK.test(v.trim())) {
-				return v === v.trim() ? OK : fail('Link has stray whitespace.', v.trim())
-			}
-			const fixed = Array.isArray(v) && v.length === 1 ? unquotedLink(v[0]) : null
-			if (fixed) return fail('Link must be quoted, or YAML reads it as a nested list.', fixed)
-			return fail(`Expected a link like [[Note]], got ${show(v)}.`)
-		}
-
-		case 'list': {
-			const wrapped = !Array.isArray(v)
-			const items: unknown[] = wrapped ? [v] : (v as unknown[])
-			const fixed: unknown[] = []
-			let problem: string | null = null
-			let fixable = true
-			for (let i = 0; i < items.length; i++) {
-				const item = items[i]
-				const link = spec.of.kind === 'link' ? unquotedLink(item) : null
-				const r = link ? fail('Link must be quoted.', link) : checkValue(spec.of, item)
-				if (r.ok) {
-					fixed.push(item)
-					continue
-				}
-				problem = problem ?? (wrapped ? r.message : `Item ${i + 1}: ${r.message}`)
-				if ('fixed' in r) fixed.push(r.fixed)
-				else {
-					fixable = false
-					fixed.push(item)
-				}
-			}
-			if (problem === null) return wrapped ? fail(`Expected a list, got ${show(v)}.`, fixed) : OK
-			return fixable ? fail(problem, fixed) : fail(problem)
-		}
+			return checkDate(v)
+		case 'enum':
+			return checkEnum(spec.values, v)
+		case 'link':
+			return checkLink(v)
+		case 'list':
+			return checkList(spec.of, v)
 	}
+}
+
+export function checkValue(spec: ValueSpec, v: unknown): ValueResult {
+	return checkSingle(spec, v) ?? checkKind(spec, v)
 }
 
 // ---------- notes ----------
@@ -470,6 +496,21 @@ function checkMissing(key: string, field: FieldDef, { fm, type }: Ctx): Diagnost
 	]
 }
 
+/** Empty properties to delete, when asked for. `skip`: keys reported some other way. */
+function checkEmpty(fm: Frontmatter, options: CheckOptions, skip: (key: string) => boolean) {
+	if (!options.removeEmpty) return []
+	const keep = options.keepEmpty ?? []
+	return Object.keys(fm)
+		.filter((key) => isEmpty(fm[key]) && !keep.includes(key) && !skip(key))
+		.map((key): Diagnostic => ({
+			severity: 'hint',
+			code: 'empty-field',
+			field: key,
+			message: `\`${key}\` is empty.`,
+			fix: { tier: 'safe', label: `Remove empty ${key}`, patch: { delete: [key] } },
+		}))
+}
+
 export function checkNote(note: Note, registry: Registry, options: CheckOptions): Diagnostic[] {
 	const fm = note.frontmatter ?? {}
 	const ignored = ignoredFields(fm)
@@ -477,9 +518,12 @@ export function checkNote(note: Note, registry: Registry, options: CheckOptions)
 
 	const typeKeys = options.typeKeys.length ? options.typeKeys : ['type']
 	const { types, diags } = resolveTypes(note, fm, registry, typeKeys)
+	const type = merge(types, registry.common)
+	const handled = (key: string) =>
+		ignored.has(key) || key === IGNORE_KEY || own(type.aliases, key) !== undefined
+	diags.push(...checkEmpty(fm, options, handled))
 	if (!types.length) return diags // untyped notes are otherwise out of scope
 
-	const type = merge(types, registry.common)
 	const ctx: Ctx = { fm, type, strictness: type.strictness ?? options.strictness }
 	// A type key is checked as a field only when some type declares it.
 	const skip = (key: string) =>

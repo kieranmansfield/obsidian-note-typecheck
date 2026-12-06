@@ -62,6 +62,9 @@ export interface CheckOptions {
 	// First key is the note's own type; later keys (e.g. `format`) add types.
 	typeKeys: string[]
 	strictness: Strictness
+	// Offer to delete null, blank and empty-list properties, except `keepEmpty`.
+	removeEmpty?: boolean
+	keepEmpty?: string[]
 }
 
 export interface Note {

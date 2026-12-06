@@ -55,6 +55,12 @@ A note can have more than one type: `type: [domain, zettel]`. It is checked agai
 
 **Type properties** (settings) can also list more than one property, e.g. `type, format`. The first is the note's own type: an unknown name there is an error, and folder inference fills it in. Later properties only add types the schema defines, so with a `comic` type in the schema, `format: comic` adds comic's fields, and `format: book` with no `book` type changes nothing.
 
+## Obsidian property types
+
+**Note Typecheck: Set property types from schema** gives every declared field an explicit Obsidian property type, so none is left on Automatic: `list` → List, `string`/`enum`/`link` → Text, `number` → Number, `boolean` → Checkbox, `date` → Date. It previews each change first. A property that two types declare as different Obsidian types is left alone. Obsidian has no plugin API for this, so the command edits `.obsidian/types.json`, which Obsidian reloads.
+
+Note: YAML parsers cap alias use. Anchor shapes (`&text`, `*text`), not whole types: an alias to a block that itself holds aliases counts many times over.
+
 ## Escape hatch
 
 `type-ignore: [rating]` in a note's frontmatter skips those fields, like `@ts-ignore`. `type-ignore: true` skips the whole note.
@@ -81,6 +87,7 @@ Undo: the core **File recovery** plugin keeps snapshots of changed files.
 - **Type properties**: the frontmatter keys that name a note's types, comma-separated (default `type`). Suggests property names used in the vault.
 - **Strictness**: `strict` (unknown fields are errors), `standard` (hints), `loose` (ignored).
 - **Ignore**: globs to skip (`Archive`, `**/Templates`). Dot-folders are always skipped.
+- **Remove empty properties**: off by default. When on, properties with no value (empty, blank or `[]`) are hints with a safe fix that deletes them. **Keep these empty properties** lists ones to leave alone (e.g. `tasks`, which a task-count plugin writes empty).
 
 ## Development
 

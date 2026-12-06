@@ -2,6 +2,7 @@ import {
 	AbstractInputSuggest,
 	App,
 	PluginSettingTab,
+	type Setting,
 	type SettingDefinitionItem,
 	type TFile,
 } from 'obsidian'
@@ -13,6 +14,8 @@ export interface Settings {
 	typeKeys: string[]
 	strictness: Strictness
 	ignore: string[]
+	removeEmpty: boolean
+	keepEmpty: string[]
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -20,6 +23,8 @@ export const DEFAULT_SETTINGS: Settings = {
 	typeKeys: ['type'],
 	strictness: 'standard',
 	ignore: [],
+	removeEmpty: false,
+	keepEmpty: [],
 }
 
 type Key = keyof Settings
@@ -39,6 +44,8 @@ const PARSE: { [K in Key]: (text: string) => Settings[K] } = {
 	},
 	strictness: (t) => t as Strictness,
 	ignore: (t) => split(t, '\n'),
+	removeEmpty: (t) => t === 'true',
+	keepEmpty: (t) => [...new Set(split(t, ','))],
 }
 
 /** Every frontmatter property in the vault. ponytail: scans the metadata cache; no public API lists them. */
@@ -110,15 +117,7 @@ export class SettingsTab extends PluginSettingTab {
 			{
 				name: 'Type properties',
 				desc: 'Frontmatter properties that name a note’s types, comma-separated. The first is the note’s own type; others (e.g. format) add any schema type their value names.',
-				render: (setting) => {
-					setting.addText((text) => {
-						text
-							.setPlaceholder('type, format')
-							.setValue(this.plugin.settings.typeKeys.join(', '))
-							.onChange((v) => this.setControlValue('typeKeys', v))
-						new PropertySuggest(this.app, text.inputEl)
-					})
-				},
+				render: (setting) => this.propertyList(setting, 'typeKeys', 'type, format'),
 			},
 			{
 				name: 'Strictness',
@@ -138,7 +137,28 @@ export class SettingsTab extends PluginSettingTab {
 				desc: 'Paths to skip, one glob per line (e.g. Archive or **/Templates). Dot-folders are always skipped.',
 				control: { type: 'textarea', key: 'ignore', rows: 4 },
 			},
+			{
+				name: 'Remove empty properties',
+				desc: 'Offer to delete properties with no value (empty, blank or an empty list) as safe fixes.',
+				control: { type: 'toggle', key: 'removeEmpty' },
+			},
+			{
+				name: 'Keep these empty properties',
+				desc: 'Comma-separated. For properties another plugin writes empty on purpose, such as tasks.',
+				render: (setting) => this.propertyList(setting, 'keepEmpty', 'tasks, tasks-completed'),
+			},
 		]
+	}
+
+	/** A comma-separated list of property names, with suggestions. */
+	private propertyList(setting: Setting, key: 'typeKeys' | 'keepEmpty', placeholder: string) {
+		setting.addText((text) => {
+			text
+				.setPlaceholder(placeholder)
+				.setValue(this.plugin.settings[key].join(', '))
+				.onChange((v) => this.setControlValue(key, v))
+			new PropertySuggest(this.app, text.inputEl)
+		})
 	}
 
 	getControlValue(key: string): unknown {

@@ -3,8 +3,9 @@ import { checkNote, checkValue, inferType } from '../src/core/check'
 import { applyPatch, fixSafe } from '../src/core/fixes'
 import { globToRegExp, isIgnored } from '../src/core/ignore'
 import { renderReport } from '../src/core/report'
+import { propertyTypes, typeChanges } from '../src/core/property-types'
 import { parseSchema } from '../src/core/schema'
-import type { CheckOptions, Frontmatter } from '../src/core/types'
+import type { CheckOptions, Frontmatter, ValueSpec } from '../src/core/types'
 
 // The plan's example schema, as parseYaml returns it.
 const SCHEMA = {
@@ -87,6 +88,20 @@ describe('parseSchema', () => {
 
 describe('checkValue', () => {
 	const fixOf = (r: ReturnType<typeof checkValue>) => (!r.ok && 'fixed' in r ? r.fixed : 'NOFIX')
+
+	it('unwraps a one-item list where one value is expected', () => {
+		const status: ValueSpec = { kind: 'enum', values: ['review', 'done'] }
+		const r = checkValue(status, ['review'])
+		expect(!r.ok && r.message).toContain('single value')
+		expect(fixOf(r)).toBe('review')
+		expect(fixOf(checkValue(status, ['Done']))).toBe('done') // unwrap + case fix
+		expect(fixOf(checkValue(status, ['nope']))).toBe('NOFIX')
+		expect(fixOf(checkValue(status, ['review', 'done']))).toBe('NOFIX')
+		expect(fixOf(checkValue({ kind: 'number' }, ['3']))).toBe(3)
+		expect(fixOf(checkValue({ kind: 'link' }, ['[[A]]']))).toBe('[[A]]')
+		// unquoted [[A]] is still the nested-list case, not a list of one
+		expect(fixOf(checkValue({ kind: 'link' }, [['A']]))).toBe('[[A]]')
+	})
 
 	it('coerces numeric strings, respecting ranges', () => {
 		expect(checkValue({ kind: 'number' }, 4).ok).toBe(true)
@@ -478,5 +493,76 @@ describe('review regressions', () => {
 		)
 		expect(md).not.toContain('like [[Note]]')
 		expect(md).toContain('like \\[\\[Note]]')
+	})
+})
+
+describe('empty properties', () => {
+	const opts: CheckOptions = { ...OPTS, removeEmpty: true, keepEmpty: ['tasks'] }
+	const empties = (fm: Frontmatter, o = opts) =>
+		check(fm, 'Books/Dune.md', o).filter((d) => d.code === 'empty-field')
+
+	it('is off unless asked for', () => {
+		expect(empties({ ...BOOK, rating: null }, OPTS)).toEqual([])
+	})
+
+	it('offers to delete null, blank and empty-list values', () => {
+		const ds = empties({ ...BOOK, rating: null, title: ' ', editors: [], tasks: null })
+		expect(ds.map((d) => d.field)).toEqual(['rating', 'title', 'editors']) // tasks is kept
+		expect(ds[0].fix).toMatchObject({ tier: 'safe', patch: { delete: ['rating'] } })
+	})
+
+	it('covers untyped notes, and leaves aliases and type-ignore alone', () => {
+		expect(empties({ colour: '' }, opts).map((d) => d.field)).toEqual(['colour'])
+		// an empty old name already gets its own "remove" fix
+		expect(empties({ ...BOOK, writer: null })).toEqual([])
+		expect(empties({ ...BOOK, rating: null, 'type-ignore': ['rating'] })).toEqual([])
+	})
+
+	it('is applied by fixSafe', () => {
+		const fm: Frontmatter = { ...BOOK, rating: null, tasks: null }
+		fixSafe('Books/Dune.md', fm, registry, opts)
+		expect(fm).toEqual({ ...BOOK, tasks: null })
+	})
+})
+
+describe('property types', () => {
+	const { registry: reg } = parseSchema({
+		common: { fields: { icon: 'string' } },
+		book: {
+			fields: {
+				title: 'string',
+				authors: { list: 'string' },
+				rating: { number: [1, 5] },
+				done: 'boolean',
+				started: { date: true },
+				status: { enum: ['a'] },
+				hub: { link: true },
+				tags: { list: 'string' },
+			},
+		},
+		zettel: { fields: { hub: { list: { link: true } }, title: 'string' } },
+	})
+
+	it('maps each field to an Obsidian type, skipping conflicts and built-ins', () => {
+		expect(propertyTypes(reg)).toEqual({
+			types: {
+				title: 'text',
+				authors: 'multitext',
+				rating: 'number',
+				done: 'checkbox',
+				started: 'date',
+				status: 'text',
+				icon: 'text',
+			},
+			conflicts: ['hub'],
+		})
+	})
+
+	it('lists only what would change', () => {
+		const wanted = { title: 'text', authors: 'multitext', rating: 'number' } as const
+		expect(typeChanges(wanted, { title: 'text', authors: 'text' })).toEqual([
+			{ property: 'authors', from: 'text', to: 'multitext' },
+			{ property: 'rating', from: undefined, to: 'number' },
+		])
 	})
 })
