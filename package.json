@@ -1,6 +1,6 @@
 {
 	"name": "note-typecheck",
-	"version": "0.5.0",
+	"version": "0.6.0",
 	"description": "Type-check note frontmatter against a YAML schema, and fix what can be fixed safely.",
 	"main": "main.js",
 	"packageManager": "pnpm@12.18.0",
