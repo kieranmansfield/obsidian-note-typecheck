@@ -7,8 +7,8 @@ A type checker for Obsidian notes. You define note types in a YAML file; the plu
 1. Run **Note Typecheck: Create example schema**. It writes `typecheck-schema.yaml` to your vault root (the path is configurable).
 2. Edit the schema to match your notes.
 3. Give a note a type: `type: book` in its frontmatter.
-4. Run **Note Typecheck: Check vault**. It writes a report note listing every problem, then previews the safe fixes and applies them only when you confirm.
-5. **Note Typecheck: Fix all safe problems** opens that preview on its own, without rewriting the report.
+4. Run **Note Typecheck: Check vault**. It opens a report tab listing every problem. The tab is not a note, so no other plugin touches it; links open the note in a new tab, and the refresh button checks again.
+5. Click **Fix N safe problems** at the top of the report (or run **Note Typecheck: Fix all safe problems**). It shows every change first and applies only when you confirm; the report then updates.
 
 ## Schema
 
@@ -81,7 +81,6 @@ Undo: the core **File recovery** plugin keeps snapshots of changed files.
 - **Type properties**: the frontmatter keys that name a note's types, comma-separated (default `type`). Suggests property names used in the vault.
 - **Strictness**: `strict` (unknown fields are errors), `standard` (hints), `loose` (ignored).
 - **Ignore**: globs to skip (`Archive`, `**/Templates`). Dot-folders are always skipped.
-- **Report note**: where "Check vault" writes its report, picked from the vault's notes. Clear it to use the default.
 
 ## Development
 

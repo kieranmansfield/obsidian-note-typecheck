@@ -2,3 +2,12 @@
 	max-height: 50vh;
 	overflow-y: auto;
 }
+
+.note-typecheck-report {
+	padding: var(--size-4-4) var(--size-4-8);
+	user-select: text;
+}
+
+.note-typecheck-report > button {
+	margin-bottom: var(--size-4-4);
+}

@@ -13,7 +13,6 @@ export interface Settings {
 	typeKeys: string[]
 	strictness: Strictness
 	ignore: string[]
-	reportPath: string
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -21,7 +20,6 @@ export const DEFAULT_SETTINGS: Settings = {
 	typeKeys: ['type'],
 	strictness: 'standard',
 	ignore: [],
-	reportPath: 'Typecheck report.md',
 }
 
 type Key = keyof Settings
@@ -35,7 +33,6 @@ const split = (text: string, sep: string) =>
 /** Text from a settings control -> stored value. Empty falls back to the default. */
 const PARSE: { [K in Key]: (text: string) => Settings[K] } = {
 	schemaPath: (t) => t.trim() || DEFAULT_SETTINGS.schemaPath,
-	reportPath: (t) => t.trim() || DEFAULT_SETTINGS.reportPath,
 	typeKeys: (t) => {
 		const keys = [...new Set(split(t, ','))]
 		return keys.length ? keys : DEFAULT_SETTINGS.typeKeys
@@ -140,16 +137,6 @@ export class SettingsTab extends PluginSettingTab {
 				name: 'Ignore',
 				desc: 'Paths to skip, one glob per line (e.g. Archive or **/Templates). Dot-folders are always skipped.',
 				control: { type: 'textarea', key: 'ignore', rows: 4 },
-			},
-			{
-				name: 'Report note',
-				desc: 'Where the check vault command writes its report.',
-				control: {
-					type: 'file',
-					key: 'reportPath',
-					placeholder: DEFAULT_SETTINGS.reportPath,
-					filter: extension('md'),
-				},
 			},
 		]
 	}

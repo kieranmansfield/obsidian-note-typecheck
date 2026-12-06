@@ -6,6 +6,7 @@ import { renderReport } from './core/report'
 import { parseSchema } from './core/schema'
 import type { CheckOptions, Frontmatter, Registry } from './core/types'
 import { FixModal, type PlannedFix } from './obsidian/fix-modal'
+import { REPORT_VIEW, type Report, ReportView } from './obsidian/report-view'
 import { DEFAULT_SETTINGS, type Settings, SettingsTab } from './obsidian/settings'
 
 const EXAMPLE_SCHEMA = `# Note Typecheck schema. Each top-level key is a type name.
@@ -31,10 +32,12 @@ person:
 
 export default class NoteTypecheckPlugin extends Plugin {
 	settings: Settings = DEFAULT_SETTINGS
+	report: Report | null = null
 
 	async onload(): Promise<void> {
 		await this.loadSettings()
 		this.addSettingTab(new SettingsTab(this.app, this))
+		this.registerView(REPORT_VIEW, (leaf) => new ReportView(leaf, this))
 
 		this.addCommand({
 			id: 'check-vault',
@@ -54,10 +57,14 @@ export default class NoteTypecheckPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const data = ((await this.loadData()) ?? {}) as Partial<Settings> & { typeKey?: string }
+		const data = ((await this.loadData()) ?? {}) as Partial<Settings> & {
+			typeKey?: string
+			reportPath?: string
+		}
 		// 0.1.x stored a single `typeKey`
 		if (!data.typeKeys && data.typeKey) data.typeKeys = [data.typeKey]
 		delete data.typeKey
+		delete data.reportPath // up to 0.4.x the report was a note
 		this.settings = { ...DEFAULT_SETTINGS, ...data }
 	}
 
@@ -87,10 +94,7 @@ export default class NoteTypecheckPlugin extends Plugin {
 	}
 
 	private notes(): TFile[] {
-		const report = normalizePath(this.settings.reportPath)
-		return this.app.vault
-			.getMarkdownFiles()
-			.filter((f) => f.path !== report && !isIgnored(f.path, this.settings.ignore))
+		return this.app.vault.getMarkdownFiles().filter((f) => !isIgnored(f.path, this.settings.ignore))
 	}
 
 	private frontmatter(file: TFile): Frontmatter | undefined {
@@ -100,42 +104,62 @@ export default class NoteTypecheckPlugin extends Plugin {
 	async checkVault(): Promise<void> {
 		const schema = await this.loadSchema()
 		if (!schema) return
-		await this.writeReport(schema)
-		// The report only lists problems; offer the safe ones straight away,
-		// and rewrite the report once they are applied so it is not stale.
-		this.offerFixes(schema.registry, false, (fixed) => this.writeReport(schema, fixed))
+		this.buildReport(schema)
+		await this.showReport()
 	}
 
 	/** `fixed`: frontmatter just written, which the metadata cache may not have caught up with. */
-	private async writeReport(
+	private buildReport(
 		schema: { registry: Registry; errors: string[] },
 		fixed = new Map<string, Frontmatter>()
-	): Promise<void> {
+	): void {
 		const notes = this.notes()
+		const frontmatter = (f: TFile) => fixed.get(f.path) ?? this.frontmatter(f)
 		const results = notes.map((f) => ({
 			path: f.path,
 			diagnostics: checkNote(
-				{ path: f.path, frontmatter: fixed.get(f.path) ?? this.frontmatter(f) },
+				{ path: f.path, frontmatter: frontmatter(f) },
 				schema.registry,
 				this.options
 			),
 		}))
-		const body = renderReport(results, schema.errors, notes.length)
+		const safeFixes = notes.reduce(
+			(n, f) =>
+				n +
+				fixSafe(f.path, structuredClone(frontmatter(f) ?? {}), schema.registry, this.options)
+					.length,
+			0
+		)
+		this.report = { markdown: renderReport(results, schema.errors, notes.length), safeFixes }
+	}
 
-		const path = normalizePath(this.settings.reportPath)
-		try {
-			let report = this.app.vault.getFileByPath(path)
-			if (report) await this.app.vault.modify(report, body)
-			else report = await this.app.vault.create(path, body)
-			await this.app.workspace.getLeaf().openFile(report)
-		} catch (e) {
-			new Notice(`Could not write ${path}: ${e instanceof Error ? e.message : String(e)}`)
+	/** Opens the report tab, or reuses the one already open. */
+	private async showReport(): Promise<void> {
+		const { workspace } = this.app
+		let leaf = workspace.getLeavesOfType(REPORT_VIEW)[0]
+		if (!leaf) {
+			leaf = workspace.getLeaf('tab')
+			await leaf.setViewState({ type: REPORT_VIEW, active: true })
+		}
+		await workspace.revealLeaf(leaf)
+		await this.refreshReportViews()
+	}
+
+	private async refreshReportViews(): Promise<void> {
+		for (const leaf of this.app.workspace.getLeavesOfType(REPORT_VIEW)) {
+			if (leaf.view instanceof ReportView) await leaf.view.render()
 		}
 	}
 
 	async fixAllSafe(): Promise<void> {
 		const schema = await this.loadSchema()
-		if (schema) this.offerFixes(schema.registry, true)
+		if (!schema) return
+		// Keep an existing report in step with the fixes.
+		this.offerFixes(schema.registry, true, async (fixed) => {
+			if (!this.report) return
+			this.buildReport(schema, fixed)
+			await this.refreshReportViews()
+		})
 	}
 
 	/** Dry run of every safe fix, then a preview that applies them only on confirm. */
