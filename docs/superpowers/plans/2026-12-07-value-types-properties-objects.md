@@ -34,11 +34,13 @@
 ### Task 1: Three-file parser
 
 **Files:**
+
 - Modify: `src/core/types.ts` (add `PropertyDef`; `Registry` gains `properties`, `aliases`, `shared` replaces `common`; `TypeDef.aliases` removed)
 - Modify: `src/core/schema.ts` (export `parseSchemaFiles`, `READY_MADE`, `SCHEMA_FILES`; keep `parseKinds`, `parseField`, `resolveExtends` as the building blocks; remove the old top-level `parseSchema`)
 - Test: `tests/schema-files.test.ts`
 
 **Interfaces:**
+
 - Produces:
   - `interface PropertyDef { spec: ValueSpec; default?: unknown; aliases: string[] }`
   - `interface Registry { types: Record<string, TypeDef>; shared?: TypeDef; properties: Record<string, PropertyDef>; aliases: Record<string, string> }` (aliases: old name -> property)
@@ -84,10 +86,14 @@ it('shared lists properties every object may have', () => {
 	expect(r.registry.shared?.fields.icon.spec).toEqual({ kind: 'string' })
 })
 it('extends inherits properties and required', () => {
-	const r = files({}, { title: 'string', upc: 'string' }, {
-		source: { properties: ['title'], required: ['title'] },
-		comic: { extends: 'source', properties: ['upc'] },
-	})
+	const r = files(
+		{},
+		{ title: 'string', upc: 'string' },
+		{
+			source: { properties: ['title'], required: ['title'] },
+			comic: { extends: 'source', properties: ['upc'] },
+		}
+	)
 	expect(Object.keys(r.registry.types.comic.fields)).toEqual(['title', 'upc'])
 	expect(r.registry.types.comic.fields.title.required).toBe(true)
 })
@@ -102,7 +108,7 @@ it('reports schema errors', () => {
 		'properties.yaml: a: unknown kind `nope`.',
 		'properties.yaml: b: `required` belongs on objects, not properties.',
 		'objects.yaml: book: unknown property `zzz`.',
-		'objects.yaml: book: `required` lists `title`, which the object doesn\'t list.',
+		"objects.yaml: book: `required` lists `title`, which the object doesn't list.",
 		'objects.yaml: shared: `folder` does not apply to shared.',
 	])
 })
@@ -127,12 +133,14 @@ Also one test per ready-made pattern, via `checkValue(READY_MADE.x, v)`: email a
 ### Task 2: Checking properties on every note
 
 **Files:**
+
 - Modify: `src/core/check.ts` (`merge`, `checkPresent`, `checkNote`; remove `mergeFields` conflict logic and the `field-conflict` diagnostic)
 - Modify: `src/core/property-types.ts` (`propertyTypes(registry): Record<string, PropertyType>` from `registry.properties`; no `conflicts`)
 - Modify: `src/main.ts:278-340` (drop the "Left alone" group from `typesPreview`)
 - Test: `tests/core.test.ts` (new `describe('properties on every note')`)
 
 **Interfaces:**
+
 - Consumes: `Registry.properties`, `Registry.aliases`, `Registry.shared` (Task 1).
 - Produces: `checkNote(note, registry, options)` unchanged signature. Messages say "object": `Unknown object \`x\`.`, `\`key\` is not a property of \`book\`.`
 
@@ -141,18 +149,26 @@ Also one test per ready-made pattern, via `checkValue(READY_MADE.x, v)`: email a
 ```ts
 const reg = parseSchemaFiles({
 	valueTypes: {},
-	properties: { rating: { number: [0, 10] }, author: { string: true, aliases: ['writer'] }, title: 'string' },
+	properties: {
+		rating: { number: [0, 10] },
+		author: { string: true, aliases: ['writer'] },
+		title: 'string',
+	},
 	objects: { book: { strict: 'strict', properties: ['title'] }, place: { properties: ['ghost'] } },
 }).registry
 const opts = { typeKeys: ['type'], strictness: 'loose' } as const
-const codes = (fm: Frontmatter) => checkNote({ path: 'n.md', frontmatter: fm }, reg, opts).map((d) => d.code)
+const codes = (fm: Frontmatter) =>
+	checkNote({ path: 'n.md', frontmatter: fm }, reg, opts).map((d) => d.code)
 
-it('checks a defined property on an untyped note', () => expect(codes({ rating: 15 })).toEqual(['invalid-value']))
-it('ignores undefined properties on untyped notes', () => expect(codes({ whatever: 1 })).toEqual([]))
+it('checks a defined property on an untyped note', () =>
+	expect(codes({ rating: 15 })).toEqual(['invalid-value']))
+it('ignores undefined properties on untyped notes', () =>
+	expect(codes({ whatever: 1 })).toEqual([]))
 it('renames aliases on any note', () => expect(codes({ writer: 'Ann' })).toEqual(['alias']))
 it('an unlisted defined property is value-checked and reported by strictness', () =>
 	expect(codes({ type: 'book', rating: 15 })).toEqual(['invalid-value', 'unknown-field']))
-it('undefined listed property', () => expect(codes({ type: 'place', ghost: 1 })).toEqual(['unknown-field']))
+it('undefined listed property', () =>
+	expect(codes({ type: 'place', ghost: 1 })).toEqual(['unknown-field']))
 ```
 
 - [ ] **Step 2: Run** `pnpm exec vitest run tests/core.test.ts -t 'properties on every note'`. Expected: FAIL.
@@ -164,11 +180,13 @@ it('undefined listed property', () => expect(codes({ type: 'place', ghost: 1 }))
 ### Task 3: Converter and the old format
 
 **Files:**
+
 - Create: `src/core/convert.ts`
 - Modify: `tests/core.test.ts` (import `parseLegacySchema` in place of `parseSchema`; rewrite tests for per-type aliases, `common` and `field-conflict` to the new behaviour)
 - Test: `tests/convert.test.ts`
 
 **Interfaces:**
+
 - Consumes: `parseSchemaFiles`, `parseField` (export it from `schema.ts`), `SchemaResult`.
 - Produces:
   - `interface PropertyChange { property: string; objects: string[]; from: ValueSpec; to: ValueSpec }`
@@ -182,15 +200,26 @@ it('undefined listed property', () => expect(codes({ type: 'place', ghost: 1 }))
 const raw = {
 	kinds: { rating: { number: [0, 10] } },
 	common: { fields: { icon: 'string' } },
-	source: { strict: 'loose', fields: { title: 'string', rating: 'rating', sources: { list: 'string', required: true } } },
-	comic: { extends: 'source', fields: { rating: 'rating', upc: 'string' }, aliases: { upc: ['barcode'] } },
+	source: {
+		strict: 'loose',
+		fields: { title: 'string', rating: 'rating', sources: { list: 'string', required: true } },
+	},
+	comic: {
+		extends: 'source',
+		fields: { rating: 'rating', upc: 'string' },
+		aliases: { upc: ['barcode'] },
+	},
 	place: { folder: 'Places', fields: { rating: { number: [1, 5] } } },
 }
 it('splits a single-file schema into three', () => {
 	const { files } = convertSchema(raw)
 	expect(files.valueTypes).toEqual({ rating: { number: [0, 10] } })
 	expect(files.properties).toEqual({
-		icon: 'string', title: 'string', rating: 'rating', sources: { list: 'string' }, upc: { string: true, aliases: ['barcode'] },
+		icon: 'string',
+		title: 'string',
+		rating: 'rating',
+		sources: { list: 'string' },
+		upc: { string: true, aliases: ['barcode'] },
 	})
 	expect(files.objects).toEqual({
 		shared: { properties: ['icon'] },
@@ -201,10 +230,17 @@ it('splits a single-file schema into three', () => {
 })
 it('lists every property whose rules change', () =>
 	expect(convertSchema(raw).changes).toEqual([
-		{ property: 'rating', objects: ['place'], from: { kind: 'number', min: 1, max: 5 }, to: { kind: 'number', min: 0, max: 10 } },
+		{
+			property: 'rating',
+			objects: ['place'],
+			from: { kind: 'number', min: 1, max: 5 },
+			to: { kind: 'number', min: 0, max: 10 },
+		},
 	]))
 it('a schema with no disagreements checks the same', () => {
-	const old = { book: { fields: { title: { string: true, required: true }, n: { number: [0, 5] } } } }
+	const old = {
+		book: { fields: { title: { string: true, required: true }, n: { number: [0, 5] } } },
+	}
 	expect(parseLegacySchema(old).registry.types.book.fields).toEqual({
 		title: { spec: { kind: 'string' }, required: true },
 		n: { spec: { kind: 'number', min: 0, max: 5 }, required: false },
@@ -225,13 +261,15 @@ The kept definition is the one the most objects use, ties to the first declared;
 ### Task 4: Renaming across files
 
 **Files:**
+
 - Modify: `src/core/schema-edit.ts`
 - Test: `tests/schema-edit.test.ts` (new `describe('renameReferences')`)
 
 **Interfaces:**
+
 - Produces:
   - `interface RenameEdit { file: SchemaFile; entry: string; name: string; value: unknown }` (`name` differs from `entry` only for the renamed entry itself)
-  - `function renameReferences(files: SchemaFiles, layer: 'valueTypes' | 'properties', from: string, to: string): RenameEdit[]`, throwing `\`to\` already exists.` when `to` is taken.
+  - `function renameReferences(files: SchemaFiles, layer: 'valueTypes' | 'properties', from: string, to: string): RenameEdit[]`, throwing `\`to\` already exists.`when`to` is taken.
 
 - [ ] **Step 1: Write the failing tests:** renaming value type `rating` -> `score` edits the value-types entry itself, a value type using it (`{ list: 'rating' }`), and properties using it as shorthand (`'rating'`), as a key (`{ rating: true, default: 5 }`) and as a list item (`{ list: { rating: true } }`); renaming property `title` -> `name` edits the properties entry and every object's `properties` and `required`; `refuses an existing name` (throws); entries not referring to the old name are not in the result.
 
@@ -242,6 +280,7 @@ The kept definition is the one the most objects use, ties to the first declared;
 ### Task 5: Schema folder, stores and conversion
 
 **Files:**
+
 - Create: `src/obsidian/yaml-store.ts` (generic `YamlStore`, from today's `SchemaStore` without the schema-specific methods)
 - Create: `src/obsidian/schema-folder.ts`
 - Create: `src/obsidian/convert-modal.ts`
@@ -250,6 +289,7 @@ The kept definition is the one the most objects use, ties to the first declared;
 - Delete: `src/obsidian/schema-editor.ts` at the end of Task 6
 
 **Interfaces:**
+
 - Consumes: `parseSchemaFiles`, `SCHEMA_FILES`, `convertSchema`, `renameReferences`, `findEntries`, `replaceEntry`, `foldLists`.
 - Produces:
   - `class YamlStore { text: string | null; raw: Record<string, unknown>; problem: string | null; onChange: () => void; constructor(app: App, path: () => string); load(): Promise<void>; names(): string[]; def(name: string): Record<string, unknown>; value(name: string): unknown; editable(name: string): boolean; change(name: string, mutate: (def: Record<string, unknown>) => void): Promise<boolean>; renameEntry(from: string, to: string): Promise<void>; remove(name: string): Promise<void>; flush(): Promise<void> }`. `change` keeps today's comment confirm, conflict reload and 600 ms save. `def` is the entry as a map (`{}` when it isn't one); `value` is the raw entry, e.g. `'string'` for a shorthand property.
@@ -266,6 +306,7 @@ The kept definition is the one the most objects use, ties to the first declared;
 ### Task 6: Three editors
 
 **Files:**
+
 - Create: `src/obsidian/editor-ui.ts` (`confirm`, `askName`, `pickName(app, title, names): Promise<string | null>` via `SuggestModal`, `nameProblem`, `PageCtx`, control key helpers)
 - Create: `src/obsidian/value-types-page.ts`, `src/obsidian/properties-page.ts`, `src/obsidian/objects-page.ts`
 - Modify: `src/obsidian/settings.ts` (three pages after "Schema folder"; route control keys by prefix)
@@ -273,6 +314,7 @@ The kept definition is the one the most objects use, ties to the first declared;
 - Delete: `src/obsidian/schema-editor.ts`
 
 **Interfaces:**
+
 - Consumes: `SchemaFolder`, `toForm`, `fromForm`, `editForm`, `formValue`, `describeForm`, `entryValue`.
 - Produces: control keys `JSON.stringify(['v', entry, prop])` (value types), `['p', entry, prop]` (properties), `['o', entry, prop]` (objects), `['or', object, property]` (required toggle). Each page module exports `xPage(folder, ctx): SettingDefinitionItem<string>`, `getX(folder, key): unknown`, `setX(folder, key, value): Promise<boolean>` (true: re-render).
 
@@ -287,6 +329,7 @@ The kept definition is the one the most objects use, ties to the first declared;
 ### Task 7: Docs, ZK2026 and release
 
 **Files:**
+
 - Modify: `README.md`, `note-typecheck-plan.md`
 - External: ZK2026 `Utilities/Typechecking/`, the hub artifact (slug `eac49b1a-ceab-458a-888d-9e001b419854`)
 

@@ -115,7 +115,8 @@ describe('changeText', () => {
 				to: { kind: 'list', of: { kind: 'string', pattern: '\\d+' } },
 			})
 		).toBe('x, in a and b: now list of text matching \\d+, was list of one of p, q')
-		const s = (to: ValueSpec) => changeText({ property: 'x', objects: ['a'], from: { kind: 'date' }, to })
+		const s = (to: ValueSpec) =>
+			changeText({ property: 'x', objects: ['a'], from: { kind: 'date' }, to })
 		expect(s({ kind: 'boolean' })).toBe('x, in a: now checkbox, was date')
 		expect(s({ kind: 'number' })).toBe('x, in a: now number, was date')
 		expect(s({ kind: 'number', min: 2 })).toBe('x, in a: now number 2–…, was date')

@@ -10,11 +10,11 @@ The owner wants three separate things, each with its own editor, built bottom-up
 
 ## Names
 
-| Name | What it is | Example | Was |
-|---|---|---|---|
-| **Value type** | A reusable shape for a value | email, lat/long, rating 0–10, `format` (one of comic, book…) | `kinds:` |
-| **Property** | A frontmatter property, defined once for the vault: its value type and limits | `rating` is a rating; `authors` is a list of text | a field, repeated in each type |
-| **Object** | A kind of note: which properties it has, which are required, its folder and parent | book, comic, place | a "type" (top-level entry) |
+| Name           | What it is                                                                         | Example                                                      | Was                            |
+| -------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------ |
+| **Value type** | A reusable shape for a value                                                       | email, lat/long, rating 0–10, `format` (one of comic, book…) | `kinds:`                       |
+| **Property**   | A frontmatter property, defined once for the vault: its value type and limits      | `rating` is a rating; `authors` is a list of text            | a field, repeated in each type |
+| **Object**     | A kind of note: which properties it has, which are required, its folder and parent | book, comic, place                                           | a "type" (top-level entry)     |
 
 Notes still say which object they are with `type: book` (and `format: comic`). The setting that names those properties becomes **Object properties** (was "Type properties").
 
@@ -109,6 +109,7 @@ comic:
 Built-in, reserved names: `string`, `number`, `boolean`, `date`, `enum`, `link`, `list`.
 
 Ready-made (my call: defined by the plugin, but a file entry of the same name replaces it, since phone formats vary):
+
 - `email`: one `@`, a dot in the domain, no spaces.
 - `url`: `http://` or `https://`, no spaces.
 - `phone`: digits, spaces, `+`, `-`, `(`, `)`, at least 7 digits.
