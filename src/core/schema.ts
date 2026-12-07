@@ -14,7 +14,7 @@ export interface SchemaFiles {
 
 export type SchemaFile = keyof SchemaFiles
 
-const SCHEMA_FILES: Record<SchemaFile, string> = {
+export const SCHEMA_FILES: Record<SchemaFile, string> = {
 	valueTypes: 'value-types.yaml',
 	properties: 'properties.yaml',
 	objects: 'objects.yaml',

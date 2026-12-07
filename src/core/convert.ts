@@ -154,3 +154,29 @@ export function parseLegacySchema(raw: unknown): SchemaResult {
 	result.errors.push(...dropped.map((d) => `Dropped ${d}`))
 	return result
 }
+
+/** A spec in words: `number 0–10`, `list of one of a, b`. */
+function describeSpec(spec: ValueSpec): string {
+	switch (spec.kind) {
+		case 'string':
+			return spec.pattern ? `text matching ${spec.pattern}` : 'text'
+		case 'boolean':
+			return 'checkbox'
+		case 'number':
+			return spec.min === undefined && spec.max === undefined
+				? 'number'
+				: `number ${spec.min ?? '…'}–${spec.max ?? '…'}`
+		case 'enum':
+			return `one of ${spec.values.join(', ')}`
+		case 'link':
+			return spec.target ? `link to ${spec.target}` : 'link'
+		case 'list':
+			return `list of ${describeSpec(spec.of)}`
+		default:
+			return spec.kind
+	}
+}
+
+/** `rating, in place: now number 0–10, was number 1–5` */
+export const changeText = (c: PropertyChange) =>
+	`${c.property}, in ${c.objects.join(' and ')}: now ${describeSpec(c.to)}, was ${describeSpec(c.from)}`

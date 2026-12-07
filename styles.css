@@ -11,3 +11,12 @@
 .note-typecheck-report > button {
 	margin-bottom: var(--size-4-4);
 }
+
+.note-typecheck-fix-list li {
+	white-space: pre-wrap;
+}
+
+/* the previous settings page showed through while the next slid in */
+.setting-page.is-sliding {
+	background-color: var(--background-primary);
+}

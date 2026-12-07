@@ -1,9 +1,10 @@
-import { Notice, normalizePath, parseYaml, Plugin, TFile } from 'obsidian'
+import { Notice, normalizePath, Plugin, TFile } from 'obsidian'
 import { checkNote } from './core/check'
 import { fixSafe, insertBody } from './core/fixes'
 import { isIgnored } from './core/ignore'
 import { renderReport } from './core/report'
-import { parseLegacySchema as parseSchema } from './core/convert'
+import { changeText, convertSchema } from './core/convert'
+import { SCHEMA_FILES, type SchemaFile, type SchemaResult } from './core/schema'
 import type { CheckOptions, Fix, Frontmatter, Registry } from './core/types'
 import { fixPreview, type PlannedFix, type Preview, PreviewModal } from './obsidian/fix-modal'
 import {
@@ -13,43 +14,65 @@ import {
 	typeChanges,
 } from './core/property-types'
 import { REPORT_VIEW, type Report, ReportView } from './obsidian/report-view'
-import { SchemaStore } from './obsidian/schema-editor'
+import { SchemaFolder } from './obsidian/schema-folder'
+import { entryText } from './obsidian/yaml-store'
 import { DEFAULT_SETTINGS, type Settings, SettingsTab } from './obsidian/settings'
 
-const EXAMPLE_SCHEMA = `# Note Typecheck schema. Each top-level key is a type name.
-# A note opts in with \`type: book\` in its frontmatter.
+const EXAMPLE: Record<SchemaFile, string> = {
+	valueTypes: `# Value types: reusable shapes for property values.
+# Ready-made, no entry needed: email, url, phone, latlng.
+
+rating: { number: [1, 5] }
+reading-status: { enum: [to-read, reading, done] }
+`,
+	properties: `# Properties: each one defined once, and checked on every note it appears on.
+
+title: string
+author:
+  link: person
+  aliases: [writer, by] # old names, renamed by "Fix all safe problems"
+status: { reading-status: true, default: to-read }
+rating: rating
+started: date
+born: date
+website: url
+`,
+	objects: `# Objects: kinds of note. A note says which with \`type: book\`.
 
 book:
-  folder: Books              # suggests this type for untyped notes here
-  fields:
-    author:  { link: person, required: true }
-    status:  { enum: [to-read, reading, done], default: to-read }
-    rating:  { number: [1, 5] }
-    started: { date: true }
-    tags:    { list: string }
-  aliases:
-    author:  [writer, by]    # old names, renamed by "Fix all safe problems"
-    started: [start_date]
+  folder: Books # suggests this object for untyped notes here
+  properties: [title, author, status, rating, started]
+  required: [author, status]
 
 person:
   folder: People
-  fields:
-    born: { date: true }
-`
+  properties: [title, born, website]
+`,
+}
+
+const FILES = Object.keys(SCHEMA_FILES) as SchemaFile[]
+
+/** The folder the old single file is in, or `Typecheck` when it sits at the vault root. */
+const folderOf = (path: string) =>
+	normalizePath(path).split('/').slice(0, -1).join('/') || 'Typecheck'
 
 export default class NoteTypecheckPlugin extends Plugin {
 	settings: Settings = DEFAULT_SETTINGS
 	report: Report | null = null
 
-	schema = new SchemaStore(this.app, () => this.settings.schemaPath)
+	schema = new SchemaFolder(
+		this.app,
+		() => this.settings.schemaFolder,
+		() => this.settings.schemaPath
+	)
 
 	async onload(): Promise<void> {
 		await this.loadSettings()
 		const tab = new SettingsTab(this.app, this)
 		this.addSettingTab(tab)
-		// The settings page mirrors the schema file, including edits made outside it.
+		// The settings pages mirror the schema files, including edits made outside them.
 		this.schema.onChange = () => tab.update()
-		const isSchema = (path: string) => path === normalizePath(this.settings.schemaPath)
+		const isSchema = (path: string) => this.schema.paths().includes(path)
 		const reload = (path: string) => {
 			if (isSchema(path)) void this.schema.load()
 		}
@@ -76,6 +99,11 @@ export default class NoteTypecheckPlugin extends Plugin {
 			id: 'set-property-types',
 			name: 'Set property types from schema',
 			callback: () => this.setPropertyTypes(),
+		})
+		this.addCommand({
+			id: 'convert-schema',
+			name: 'Convert schema to folder',
+			callback: () => this.convertSchema(),
 		})
 		this.addCommand({
 			id: 'create-example-schema',
@@ -107,21 +135,18 @@ export default class NoteTypecheckPlugin extends Plugin {
 		return { typeKeys, strictness, removeEmpty, keepEmpty, invalidTag, linksToBody }
 	}
 
-	private async loadSchema(): Promise<{ registry: Registry; errors: string[] } | null> {
-		const path = normalizePath(this.settings.schemaPath)
-		const file = this.app.vault.getFileByPath(path)
-		if (!file) {
-			new Notice(`No schema at ${path}. Run "Create example schema" or set the path in settings.`)
+	private async loadSchema(): Promise<SchemaResult | null> {
+		await this.schema.load()
+		if (this.schema.mode() === 'none') {
+			new Notice('No schema. Set the schema folder in settings, or run "Create example schema".')
 			return null
 		}
-		let raw: unknown
-		try {
-			raw = parseYaml(await this.app.vault.cachedRead(file))
-		} catch (e) {
-			new Notice(`Schema ${path} is not valid YAML: ${e instanceof Error ? e.message : String(e)}`)
+		const invalid = this.schema.invalid()
+		if (invalid) {
+			new Notice(invalid)
 			return null
 		}
-		return parseSchema(raw)
+		return this.schema.result()
 	}
 
 	private notes(): TFile[] {
@@ -298,18 +323,65 @@ export default class NoteTypecheckPlugin extends Plugin {
 		}
 	}
 
-	async createExampleSchema(): Promise<void> {
-		const path = normalizePath(this.settings.schemaPath)
-		if (this.app.vault.getAbstractFileByPath(path)) {
-			new Notice(`${path} already exists; left unchanged.`)
+	/** Writes the three files into `folder`, then makes it the schema folder. */
+	// fallow-ignore-next-line complexity -- Obsidian UI glue; tests cover src/core only
+	private async writeSchemaFolder(
+		folder: string,
+		texts: Record<SchemaFile, string>
+	): Promise<void> {
+		const paths = FILES.map((f) => normalizePath(`${folder}/${SCHEMA_FILES[f]}`))
+		const taken = paths.filter((p) => this.app.vault.getAbstractFileByPath(p))
+		if (taken.length) {
+			new Notice(`Left unchanged: ${taken.join(', ')} already exist.`)
 			return
 		}
 		try {
-			await this.app.vault.create(path, EXAMPLE_SCHEMA)
-			new Notice(`Created ${path}.`)
+			if (!this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder)
+			for (const [i, f] of FILES.entries()) await this.app.vault.create(paths[i], texts[f])
+			this.settings.schemaFolder = folder
+			await this.saveSettings()
+			await this.schema.load()
+			new Notice(`Created the schema in ${folder}.`)
 		} catch (e) {
-			new Notice(`Could not create ${path}: ${e instanceof Error ? e.message : String(e)}`)
+			new Notice(`Could not create the schema in ${folder}: ${errorText(e)}`)
 		}
+	}
+
+	async createExampleSchema(): Promise<void> {
+		await this.writeSchemaFolder(this.settings.schemaFolder || 'Typecheck', EXAMPLE)
+	}
+
+	/** Previews the old single file as three files, and writes them on confirm. */
+	// fallow-ignore-next-line complexity -- Obsidian UI glue; tests cover src/core only
+	async convertSchema(): Promise<void> {
+		await this.schema.load()
+		const old = this.schema.legacy
+		if (old.text === null || old.invalid) {
+			new Notice(old.invalid ?? `No single-file schema at ${old.path()}.`)
+			return
+		}
+		const { files, changes, dropped } = convertSchema(old.raw)
+		const texts = {} as Record<SchemaFile, string>
+		for (const f of FILES) {
+			texts[f] = Object.entries(files[f])
+				.map(([name, value]) => entryText(name, value))
+				.join('\n')
+		}
+		const folder = folderOf(old.path())
+		const groups = [
+			{ heading: 'Properties whose rules change', items: changes.map(changeText) },
+			{ heading: 'Not carried over', items: dropped },
+			...FILES.map((f) => ({ heading: SCHEMA_FILES[f], items: [texts[f] || '(empty)'] })),
+		].filter((g) => g.items.length)
+		new PreviewModal(
+			this.app,
+			{
+				title: 'Convert schema to folder',
+				summary: `Writes ${FILES.map((f) => SCHEMA_FILES[f]).join(', ')} into ${folder} and uses that folder from then on. ${old.path()} stays where it is. Comments in it are not carried over.`,
+				groups,
+			},
+			() => this.writeSchemaFolder(folder, texts)
+		).open()
 	}
 }
 

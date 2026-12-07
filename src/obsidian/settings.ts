@@ -8,9 +8,15 @@ import {
 } from 'obsidian'
 import type { Strictness } from '../core/types'
 import type NoteTypecheckPlugin from '../main'
-import { getSchemaValue, isSchemaKey, schemaPage, setSchemaValue } from './schema-editor'
+import { getShape, isEditorKey, type PageCtx, parseKey, setShape } from './editor-ui'
+import { getObject, objectsPage, setObject } from './objects-page'
+import { propertiesPage } from './properties-page'
+import { valueTypesPage } from './value-types-page'
 
 export interface Settings {
+	// folder of value-types.yaml, properties.yaml and objects.yaml; empty: the old single file
+	schemaFolder: string
+	// the old single-file schema, read until it is converted
 	schemaPath: string
 	typeKeys: string[]
 	strictness: Strictness
@@ -23,6 +29,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+	schemaFolder: '',
 	schemaPath: 'typecheck-schema.yaml',
 	typeKeys: ['type'],
 	strictness: 'standard',
@@ -44,6 +51,7 @@ const split = (text: string, sep: string) =>
 
 /** Text from a settings control -> stored value. Empty falls back to the default. */
 const PARSE: { [K in Key]: (text: string) => Settings[K] } = {
+	schemaFolder: (t) => t.trim().replace(/\/+$/, ''),
 	schemaPath: (t) => t.trim() || DEFAULT_SETTINGS.schemaPath,
 	typeKeys: (t) => {
 		const keys = [...new Set(split(t, ','))]
@@ -113,10 +121,23 @@ export class SettingsTab extends PluginSettingTab {
 	}
 
 	getSettingDefinitions(): SettingDefinitionItem<string>[] {
+		const schema = this.plugin.schema
+		const ctx: PageCtx = {
+			app: this.app,
+			update: () => this.update(),
+			convert: () => this.plugin.convertSchema(),
+			createExample: () => this.plugin.createExampleSchema(),
+		}
 		return [
 			{
-				name: 'Schema file',
-				desc: 'Vault path of the YAML file that defines your note types.',
+				name: 'Schema folder',
+				desc: 'The folder holding value-types.yaml, properties.yaml and objects.yaml.',
+				control: { type: 'folder', key: 'schemaFolder', placeholder: 'Typecheck' },
+			},
+			{
+				name: 'Schema file (old format)',
+				desc: 'A single YAML file of types, read until you convert it to a schema folder.',
+				visible: () => this.plugin.schema.mode() !== 'folder',
 				control: {
 					type: 'file',
 					key: 'schemaPath',
@@ -124,27 +145,30 @@ export class SettingsTab extends PluginSettingTab {
 					filter: extension('yaml', 'yml'),
 				},
 			},
-			schemaPage(this.plugin.schema, {
-				app: this.app,
-				path: this.plugin.settings.schemaPath,
-				update: () => this.update(),
-				createExample: () => this.plugin.createExampleSchema(),
-			}),
 			{
-				name: 'Type properties',
-				desc: 'Frontmatter properties that name a note’s types, comma-separated. The first is the note’s own type; others (e.g. format) add any schema type their value names.',
+				name: 'Convert to a schema folder',
+				desc: 'Writes the old file as three files, after a preview. The old file is kept.',
+				visible: () => this.plugin.schema.mode() === 'legacy',
+				action: () => void this.plugin.convertSchema(),
+			},
+			valueTypesPage(schema, ctx),
+			propertiesPage(schema, ctx),
+			objectsPage(schema, ctx),
+			{
+				name: 'Object properties',
+				desc: 'Frontmatter properties that say which object a note is, comma-separated. The first is the note’s own (type: book); others (format: comic) add any object their value names.',
 				render: (setting) => this.propertyList(setting, 'typeKeys', 'type, format'),
 			},
 			{
 				name: 'Strictness',
-				desc: 'How to treat fields a type does not declare. A type can override this with `strict:` in the schema.',
+				desc: 'How to treat properties a note’s object doesn’t list. An object can override this with `strict:`.',
 				control: {
 					type: 'dropdown',
 					key: 'strictness',
 					options: {
-						strict: 'Strict: unknown fields are errors',
-						standard: 'Standard: unknown fields are hints',
-						loose: 'Loose: ignore unknown fields',
+						strict: 'Strict: unlisted properties are errors',
+						standard: 'Standard: unlisted properties are hints',
+						loose: 'Loose: ignore unlisted properties',
 					},
 				},
 			},
@@ -196,23 +220,37 @@ export class SettingsTab extends PluginSettingTab {
 		})
 	}
 
+	// fallow-ignore-next-line complexity -- Obsidian UI glue; tests cover src/core only
 	getControlValue(key: string): unknown {
-		if (isSchemaKey(key)) return getSchemaValue(this.plugin.schema, key)
+		if (isEditorKey(key)) {
+			const parts = parseKey(key)
+			const [k, name, prop] = parts
+			if (k === 'v') return getShape(this.plugin.schema, 'valueTypes', name, prop)
+			if (k === 'p') return getShape(this.plugin.schema, 'properties', name, prop)
+			return getObject(this.plugin.schema, parts)
+		}
 		const value = this.plugin.settings[key as Key]
 		return Array.isArray(value) ? value.join(key === 'ignore' ? '\n' : ', ') : value
 	}
 
 	// fallow-ignore-next-line complexity -- Obsidian UI glue; tests cover src/core only
 	async setControlValue(key: string, value: unknown): Promise<void> {
-		if (isSchemaKey(key)) {
-			if (await setSchemaValue(this.plugin.schema, key, value)) this.update()
-			return
-		}
+		if (isEditorKey(key)) return this.setEditorValue(parseKey(key), value)
 		if (!Object.prototype.hasOwnProperty.call(PARSE, key)) return
 		const settings = this.plugin.settings as Record<Key, unknown>
 		settings[key as Key] = PARSE[key as Key](String(value))
 		await this.plugin.saveSettings()
-		if (key === 'schemaPath') await this.plugin.schema.load()
+		if (key === 'schemaPath' || key === 'schemaFolder') await this.plugin.schema.load()
+	}
+
+	/** A control on the value types, properties or objects page. */
+	// fallow-ignore-next-line complexity -- Obsidian UI glue; tests cover src/core only
+	private async setEditorValue(parts: string[], value: unknown): Promise<void> {
+		const [k, name, prop] = parts
+		const schema = this.plugin.schema
+		if (k === 'o' || k === 'or') return setObject(schema, parts, value)
+		const file = k === 'v' ? 'valueTypes' : 'properties'
+		if (await setShape(schema, file, name, prop, value)) this.update()
 	}
 
 	hide(): void {

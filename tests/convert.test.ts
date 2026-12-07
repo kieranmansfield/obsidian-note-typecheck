@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { convertSchema, parseLegacySchema } from '../src/core/convert'
+import type { ValueSpec } from '../src/core/types'
+import { changeText, convertSchema, parseLegacySchema } from '../src/core/convert'
 
 const raw = {
 	kinds: { rating: { number: [0, 10] } },
@@ -99,5 +100,27 @@ describe('convertSchema', () => {
 		expect(parseLegacySchema(['x']).errors).toEqual([
 			'Schema must be a map of type names to definitions.',
 		])
+	})
+})
+
+describe('changeText', () => {
+	it('says what a property now accepts', () => {
+		const [c] = convertSchema(raw).changes
+		expect(changeText(c)).toBe('rating, in place: now number 0–10, was number 1–5')
+		expect(
+			changeText({
+				property: 'x',
+				objects: ['a', 'b'],
+				from: { kind: 'list', of: { kind: 'enum', values: ['p', 'q'] } },
+				to: { kind: 'list', of: { kind: 'string', pattern: '\\d+' } },
+			})
+		).toBe('x, in a and b: now list of text matching \\d+, was list of one of p, q')
+		const s = (to: ValueSpec) => changeText({ property: 'x', objects: ['a'], from: { kind: 'date' }, to })
+		expect(s({ kind: 'boolean' })).toBe('x, in a: now checkbox, was date')
+		expect(s({ kind: 'number' })).toBe('x, in a: now number, was date')
+		expect(s({ kind: 'number', min: 2 })).toBe('x, in a: now number 2–…, was date')
+		expect(s({ kind: 'link' })).toBe('x, in a: now link, was date')
+		expect(s({ kind: 'link', target: 'person' })).toBe('x, in a: now link to person, was date')
+		expect(s({ kind: 'string' })).toBe('x, in a: now text, was date')
 	})
 })
