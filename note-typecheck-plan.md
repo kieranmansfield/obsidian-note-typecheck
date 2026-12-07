@@ -34,30 +34,36 @@ Treat it like `tsc` for notes:
 
 - `check` command with diagnostics (error / warning / hint).
 - Problems panel, click to jump to the note.
-- Strictness levels: `strict` (unknown fields are errors), `standard`, `loose`. Settable globally, per type, per folder.
+- Strictness levels: `strict` (properties a note's object doesn't list are errors), `standard`, `loose`. Settable globally and per object.
 - Escape hatch: `type-ignore: [rating]` in frontmatter, like `@ts-ignore`.
-- Inference: a note with no `type` gets a suggested one from folder or tags.
+- Inference: a note with no object gets a suggested one from its folder.
 - Watch mode: re-check the changed note plus its backlinks (a link's target type may have changed).
 
-### Schema: YAML file at a user-configured path
+### Schema: three YAML files in a user-configured folder
 
-Parsed with Obsidian's built-in `parseYaml` (no dependencies). The core takes plain objects, so it is unit-testable and mobile-safe. A "Create example schema" command seeds the file. Ship no default types.
+Parsed with Obsidian's built-in `parseYaml` (no dependencies). The core takes plain objects, so it is unit-testable and mobile-safe. A "Create example schema" command seeds the files. Ship no default objects.
+
+- `value-types.yaml`: **value types**, reusable shapes (`rating: { number: [0, 10] }`). `email`, `url`, `phone` and `latlng` are ready-made.
+- `properties.yaml`: **properties**, each defined once for the vault and checked on every note that has it.
+- `objects.yaml`: **objects**, kinds of note, each listing its properties and which are required. `shared` lists properties every object has.
 
 ```yaml
+# properties.yaml
+author:  { link: person, aliases: [writer, by] }   # old names -> auto-rename
+status:  { enum: [to-read, reading, done], default: to-read }
+rating:  rating                                     # a value type
+started: date
+
+# objects.yaml
 book:
-  folder: Books              # infers type when `type` is missing
-  fields:
-    author:  { link: person, required: true }
-    status:  { enum: [to-read, reading, done], default: to-read }
-    rating:  { number: [1, 5] }
-    started: { date: true }
-    tags:    { list: string }
-  aliases:
-    author:  [writer, by]    # old names -> auto-rename
-    started: [start_date]
+  folder: Books              # infers the object when a note has none
+  properties: [author, status, rating, started]
+  required: [author]
 ```
 
-The discriminator property is `type` by default (configurable).
+The old single file (types with `fields`, `kinds`, `common`) still checks until a command converts it, after a preview.
+
+The object property is `type` by default (configurable; several allowed, e.g. `type, format`).
 
 ### Architecture
 
@@ -124,9 +130,9 @@ Each step is useful on its own.
 2. **Safe fixes.** Dry-run plus "Fix all safe".
 3. **Surface.** Problems panel, status bar count, change-triggered re-check.
 4. **Link checks.** Resolve with `metadataCache.getFirstLinkpathDest`, compare the target's `type`. Backlink re-check.
-5. **Suggested fixes.** Typos, alias renames, link wrapping, type inference.
+5. **Suggested fixes.** Typos, alias renames, link wrapping, object inference.
 6. **Generators.** Creation modal, template generation, Bases generation from the schema.
-7. **Settings UI** for editing the schema (optional; YAML stays the source of truth).
+7. **Settings UI** for editing the schema: one page each for value types, properties and objects (YAML stays the source of truth).
 
 ## 4. Publishing checklist (community plugins)
 
@@ -141,8 +147,8 @@ Each step is useful on its own.
 
 1. Repo name and location (e.g. `~/Developer/note-typecheck`).
 2. Test runner: Vitest (proposed).
-3. Schema editing: **decided 2026-12-07**: a settings-UI editor over the YAML file, which stays the source of truth. It rewrites one top-level entry per change; entries with anchors are read-only.
-4. Type inheritance (`extends`): **decided 2026-12-07**: one parent per type; fields, aliases and `strict` inherited, `folder` not. Subtypes count as their parent: link checks (step 4) accept a `comic` where a `book` is asked for, and generated Bases (step 6) for `book` include comics.
+3. Schema editing: **decided 2026-12-07**: settings-UI editors over the YAML files, which stay the source of truth. Each rewrites one top-level entry per change; entries with anchors are read-only. **Revised 2026-12-07**: the schema splits into value types, properties and objects, three files with an editor each; a property is defined once for the whole vault.
+4. Object inheritance (`extends`): **decided 2026-12-07**: one parent per object; properties, required ones and `strict` inherited, `folder` not. Subtypes count as their parent: link checks (step 4) accept a `comic` where a `book` is asked for, and generated Bases (step 6) for `book` include comics.
 5. Plugin display name (must not contain "Obsidian").
 
 ## 6. Next step
