@@ -14,6 +14,17 @@
 		//   "**/generated/**"     // OpenAPI, Protobuf codegen
 		// ]
 	},
+	// Obsidian calls these on the settings tab itself
+	"usedClassMembers": [
+		{
+			"extends": "PluginSettingTab",
+			"members": ["display", "hide", "getSettingDefinitions", "getControlValue", "setControlValue"]
+		}
+	],
+	"health": {
+		// written by `pnpm test`
+		"coverage": "coverage/coverage-final.json"
+	},
 	"rules": {
 		"unused-dependencies": "warn"
 	}
