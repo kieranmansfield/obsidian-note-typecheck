@@ -608,9 +608,22 @@ describe('invalid values to tags', () => {
 		})
 	})
 
-	it('leaves non-enum fields and lists-for-one-value alone', () => {
+	it('leaves non-enum fields alone', () => {
 		expect(fixOf({ type: 'book', rating: 9 })).toBeUndefined()
+	})
+
+	it('keeps the one valid value of a list, moving the rest to tags', () => {
+		expect(fixOf({ type: 'book', status: ['Read', 'to-move'] })).toMatchObject({
+			label: 'Keep status read, move #invalid/status/to-move to tags',
+			patch: { set: { status: 'read' }, addTags: ['invalid/status/to-move'] },
+		})
+		expect(fixOf({ type: 'book', status: ['x', 'y'] })?.patch).toEqual({
+			delete: ['status'],
+			addTags: ['invalid/status/x', 'invalid/status/y'],
+		})
+		// two valid values: no way to choose
 		expect(fixOf({ type: 'book', status: ['read', 'next'] })).toBeUndefined()
+		expect(fixOf({ type: 'book', status: ['read', 'next', 'x'] })).toBeUndefined()
 	})
 
 	it('adds to existing tags, also when several move at once', () => {

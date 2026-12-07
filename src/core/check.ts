@@ -437,6 +437,7 @@ function tagFix(
 ): Fix | undefined {
 	if (!invalidTag?.fields.includes(key)) return undefined
 	const tag = (v: unknown) => (slug(v) ? `${invalidTag.prefix}/${key}/${slug(v)}` : null)
+	if (spec.kind === 'enum' && Array.isArray(value)) return oneOfTagFix(key, value, spec, tag)
 	if (spec.kind === 'enum') {
 		const t = isScalar(value) ? tag(value) : null
 		if (!t) return undefined
@@ -444,6 +445,39 @@ function tagFix(
 	}
 	if (spec.kind === 'list' && spec.of.kind === 'enum') return listTagFix(key, value, spec.of, tag)
 	return undefined
+}
+
+/** A list where one enum value is expected: keeps the one valid value, tags the rest. */
+function oneOfTagFix(
+	key: string,
+	items: unknown[],
+	spec: ValueSpec,
+	tag: (v: unknown) => string | null
+): Fix | undefined {
+	const valid = new Set<unknown>()
+	const moved: string[] = []
+	for (const item of items) {
+		const r = checkKind(spec, item)
+		const t = isScalar(item) ? tag(item) : null
+		if (r.ok || 'fixed' in r) valid.add(r.ok ? item : r.fixed)
+		else if (t) moved.push(t)
+		else return undefined
+	}
+	if (valid.size > 1) return undefined // two valid values: no way to choose
+	const tags = moved.map((t) => `#${t}`).join(', ')
+	const [kept] = valid
+	if (kept === undefined) {
+		return {
+			tier: 'safe',
+			label: `Move ${key} to ${tags}`,
+			patch: { delete: [key], addTags: moved },
+		}
+	}
+	return {
+		tier: 'safe',
+		label: `Keep ${key} ${show(kept).replace(/^"|"$/g, '')}, move ${tags} to tags`,
+		patch: { set: { [key]: kept }, addTags: moved },
+	}
 }
 
 function listTagFix(
