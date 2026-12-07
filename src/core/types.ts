@@ -27,6 +27,9 @@ export interface TypeDef {
 	extends?: string
 	folder?: string
 	strictness?: Strictness
+	// applies to a note whose properties have these values (normalized by conditionValue);
+	// with `extends`, only on top of the parent. Not inherited.
+	when?: Record<string, string[]>
 	// the object's properties, as their vault-wide definitions, with its required flags
 	fields: Record<string, FieldDef>
 }

@@ -1,6 +1,6 @@
 import type { SettingDefinitionItem, SettingGroupItem } from 'obsidian'
 import { SHARED } from '../core/schema'
-import { describeForm, entryValue } from '../core/schema-edit'
+import { describeForm, entryValue, whenFromText } from '../core/schema-edit'
 import {
 	closedState,
 	entryList,
@@ -124,6 +124,12 @@ function entryPage(folder: SchemaFolder, ctx: PageCtx, name: string): SettingGro
 						},
 					},
 				},
+				{
+					name: 'When',
+					desc: 'Applies to notes with these values, one property per line: franchise: Star Wars (Franchise). With Extends, only to notes that are already the parent.',
+					visible: !isShared,
+					control: { type: 'textarea', key: key('o', name, 'when'), rows: 3 },
+				},
 				propertyList(folder, ctx, name),
 			]
 	return {
@@ -184,7 +190,11 @@ export async function setObject(
 			return
 		}
 		const text = typeof value === 'string' ? value.trim() : ''
-		if (text) d[prop] = text
+		const when = prop === 'when' ? whenFromText(text) : null
+		if (when) {
+			if (Object.keys(when).length) d.when = when
+			else delete d.when
+		} else if (text) d[prop] = text
 		else delete d[prop]
 	})
 }

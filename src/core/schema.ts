@@ -1,4 +1,5 @@
 import type { FieldDef, PropertyDef, Registry, Strictness, TypeDef, ValueSpec } from './types'
+import { conditionValue } from './when'
 
 export interface SchemaResult {
 	registry: Registry
@@ -148,7 +149,7 @@ function aliasMap(properties: Record<string, PropertyDef>, err: ErrFor): Record<
 	return map
 }
 
-const OBJECT_KEYS = ['extends', 'folder', 'strict', 'properties', 'required']
+const OBJECT_KEYS = ['extends', 'folder', 'strict', 'when', 'properties', 'required']
 
 // undefined: not set; null: set, but not a non-empty string
 const nonEmpty = (v: unknown): string | null | undefined =>
@@ -212,6 +213,26 @@ function parseObjectSettings(def: Record<string, unknown>, type: TypeDef, err: E
 		if (STRICTNESS.includes(def.strict as Strictness)) type.strictness = def.strict as Strictness
 		else err(`\`strict\` must be one of ${STRICTNESS.join(', ')}.`)
 	}
+
+	if (def.when !== undefined) {
+		const when = parseWhen(def.when)
+		if (when) type.when = when
+		else err('`when` must map property names to a value or a list of values.')
+	}
+}
+
+/** `{ franchise: [A, B], format: film }` -> normalized values per property; null if malformed. */
+function parseWhen(raw: unknown): Record<string, string[]> | null {
+	if (!isObject(raw)) return null
+	const when: Record<string, string[]> = {}
+	for (const [key, v] of Object.entries(raw)) {
+		const values = Array.isArray(v) ? (v as unknown[]) : [v]
+		if (!values.length || !values.every((x) => typeof x === 'string' || typeof x === 'number')) {
+			return null
+		}
+		when[key] = values.map(conditionValue)
+	}
+	return when
 }
 
 const names = (v: unknown, what: string, err: Err): string[] => {
@@ -231,6 +252,8 @@ function asShared(type: TypeDef, err: Err): TypeDef {
 	if (type.folder) err('`folder` does not apply to shared.')
 	if (type.strictness) err('`strict` does not apply to shared.')
 	if (type.extends) err('`extends` does not apply to shared.')
+	if (type.when) err('`when` does not apply to shared.')
+	delete type.when
 	delete type.folder
 	delete type.strictness
 	delete type.extends

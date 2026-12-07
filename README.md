@@ -86,6 +86,22 @@ shared:
 
 `extends` names one parent object. The child gets the parent's properties, required ones and `strict`; `folder` is not inherited. Chains work (`comic` → `book` → `media`); a cycle or an unknown parent is a schema error.
 
+`when` makes an object apply on its own, to notes with certain values, so a note needs no extra `type`:
+
+```yaml
+star-wars:
+  when: { franchise: [Star Wars (Franchise), Star Wars Legends (Franchise)] }
+  properties: [era, era-event, timeline]
+
+sw-film:
+  extends: film
+  when: { franchise: [Star Wars (Franchise), Star Wars Legends (Franchise)] }
+  properties: [era, timeline]
+  required: [era, timeline]
+```
+
+A note with `format: film` and `franchise: "[[Star Wars (Franchise)]]"` is then `film`, `star-wars` and `sw-film`. Each property in `when` must match; a list means any of its values. Values compare without link brackets, `|alias`, `#heading` and folder path, ignoring case. With `extends`, the object applies only on top of its parent (here, notes that are already `film`); without it, to any note that matches. `when` is not inherited.
+
 `shared` is reserved: its properties belong to every object, so plugin-managed keys need listing only once. `folder` and `strict` do not apply to it.
 
 A property a note has but its object doesn't list is reported by **Strictness**. It is still checked against its definition.

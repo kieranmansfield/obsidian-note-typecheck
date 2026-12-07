@@ -13,6 +13,7 @@ import type {
 	TypeDef,
 	ValueSpec,
 } from './types'
+import { matchesWhen } from './when'
 
 const IGNORE_KEY = 'type-ignore'
 
@@ -360,7 +361,37 @@ function resolveTypes(note: Note, fm: Frontmatter, registry: Registry, typeKeys:
 		diags.push(...r.diags)
 		for (const t of r.types) if (!types.includes(t)) types.push(t)
 	})
+	addWhenTypes(fm, registry, types)
 	return { types, diags }
+}
+
+/** `t` is `name`, or extends it (at any depth). */
+function isA(t: TypeDef, name: string, registry: Registry): boolean {
+	const seen = new Set<string>()
+	for (let cur: TypeDef | undefined = t; cur && !seen.has(cur.name);) {
+		if (cur.name === name) return true
+		seen.add(cur.name)
+		cur = cur.extends ? registry.types[cur.extends] : undefined
+	}
+	return false
+}
+
+/**
+ * Objects whose `when` the note meets, on top of their parent if they extend one. Repeats
+ * until nothing more applies, so a `when` subtype of a `when` object is found too.
+ */
+function addWhenTypes(fm: Frontmatter, registry: Registry, types: TypeDef[]) {
+	const pending = Object.values(registry.types).filter((t) => t.when)
+	for (let added = true; added;) {
+		added = false
+		for (const t of pending) {
+			if (types.includes(t) || !matchesWhen(fm, t.when!)) continue
+			const parent = t.extends
+			if (parent && !types.some((x) => isA(x, parent, registry))) continue
+			types.push(t)
+			added = true
+		}
+	}
 }
 
 // ---------- checking fields ----------

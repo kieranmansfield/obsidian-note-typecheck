@@ -341,9 +341,9 @@ export function editForm(f: FieldForm, prop: string, value: unknown): void {
 	EDITS.get(prop)?.(f, value, typeof value === 'string' ? value : '')
 }
 
-/** A type's own setting (`extends`, `folder`, `strict`, `aliases`) as its control shows it. */
+/** An object's own setting (`extends`, `folder`, `strict`, `when`) as its control shows it. */
 export function entryValue(def: Record<string, unknown>, prop: string): string {
-	if (prop === 'aliases') return aliasesToText(def.aliases)
+	if (prop === 'aliases' || prop === 'when') return aliasesToText(def[prop])
 	const v = def[prop]
 	return typeof v === 'string' ? v : ''
 }
@@ -370,6 +370,15 @@ export function aliasesFromText(text: string): Record<string, string[]> {
 			.map((o) => o.trim())
 			.filter(Boolean)
 		if (field && olds.length) out[field] = olds
+	}
+	return out
+}
+
+/** An object's `when` from its text: `franchise: A, B` per line; one value stays text. */
+export function whenFromText(text: string): Record<string, string | string[]> {
+	const out: Record<string, string | string[]> = {}
+	for (const [key, values] of Object.entries(aliasesFromText(text))) {
+		out[key] = values.length === 1 ? values[0] : values
 	}
 	return out
 }

@@ -5,6 +5,7 @@ import {
 	describeForm,
 	editForm,
 	entryValue,
+	whenFromText,
 	type FieldForm,
 	findEntries,
 	foldLists,
@@ -292,5 +293,20 @@ describe('renameReferences', () => {
 		expect(() => renameReferences(files, 'properties', 'a', 'title')).toThrow(
 			'`title` already exists.'
 		)
+	})
+})
+
+describe('when as text', () => {
+	it('shows one condition per line', () => {
+		expect(entryValue({ when: { franchise: ['A (F)', 'B'], format: 'film' } }, 'when')).toBe(
+			'franchise: A (F), B\nformat: film'
+		)
+	})
+	it('reads it back, one value as text, several as a list', () => {
+		expect(whenFromText('franchise: A (F), B\nformat: film\n\nbad line')).toEqual({
+			franchise: ['A (F)', 'B'],
+			format: 'film',
+		})
+		expect(whenFromText('  ')).toEqual({})
 	})
 })
