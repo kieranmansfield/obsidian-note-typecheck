@@ -1,3 +1,5 @@
+import type { SchemaFile, SchemaFiles } from './schema'
+
 // Editing the schema file as text, one top-level entry at a time, so every other line
 // (comments, anchors, formatting) stays byte for byte. No Obsidian imports: the caller
 // serialises an entry with stringifyYaml and hands the text in.
@@ -370,4 +372,71 @@ export function aliasesFromText(text: string): Record<string, string[]> {
 		if (field && olds.length) out[field] = olds
 	}
 	return out
+}
+
+// ---------- renaming across files ----------
+
+/** One entry to rewrite: `name` differs from `entry` only for the renamed entry itself. */
+export interface RenameEdit {
+	file: SchemaFile
+	entry: string
+	name: string
+	value: unknown
+}
+
+const mapOf = (v: unknown): Record<string, unknown> => (isObject(v) ? v : {})
+
+/** A value type's name in a field definition: shorthand, a kind key, or inside `list`. */
+function renameKind(def: unknown, from: string, to: string): unknown {
+	if (def === from) return to
+	if (!isObject(def)) return def
+	const out: Record<string, unknown> = {}
+	for (const [k, v] of Object.entries(def)) {
+		out[k === from ? to : k] = k === 'list' ? renameKind(v, from, to) : v
+	}
+	return out
+}
+
+const swap = (v: unknown, from: string, to: string) =>
+	Array.isArray(v) ? (v as unknown[]).map((n) => (n === from ? to : n)) : v
+
+function renameInObject(def: unknown, from: string, to: string): unknown {
+	if (!isObject(def)) return def
+	const out = { ...def }
+	if ('properties' in out) out.properties = swap(out.properties, from, to)
+	if ('required' in out) out.required = swap(out.required, from, to)
+	return out
+}
+
+/**
+ * Every entry a rename touches, in file order: the renamed entry and each one that
+ * refers to it. Throws when `to` is already taken.
+ */
+export function renameReferences(
+	files: SchemaFiles,
+	layer: 'valueTypes' | 'properties',
+	from: string,
+	to: string
+): RenameEdit[] {
+	if (Object.prototype.hasOwnProperty.call(mapOf(files[layer]), to)) {
+		throw new Error(`\`${to}\` already exists.`)
+	}
+	const edits: RenameEdit[] = []
+	const visit = (file: SchemaFile, change: (def: unknown) => unknown, renames: boolean) => {
+		for (const [entry, def] of Object.entries(mapOf(files[file]))) {
+			const name = renames && entry === from ? to : entry
+			const value = change(def)
+			if (name !== entry || JSON.stringify(value) !== JSON.stringify(def)) {
+				edits.push({ file, entry, name, value })
+			}
+		}
+	}
+	if (layer === 'valueTypes') {
+		visit('valueTypes', (d) => renameKind(d, from, to), true)
+		visit('properties', (d) => renameKind(d, from, to), false)
+	} else {
+		visit('properties', (d) => d, true)
+		visit('objects', (d) => renameInObject(d, from, to), false)
+	}
+	return edits
 }

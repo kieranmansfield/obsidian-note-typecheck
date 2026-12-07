@@ -10,6 +10,7 @@ import {
 	foldLists,
 	formValue,
 	fromForm,
+	renameReferences,
 	replaceEntry,
 	toForm,
 } from '../src/core/schema-edit'
@@ -247,5 +248,49 @@ describe('form controls', () => {
 		expect(entryValue(def, 'strict')).toBe('')
 		expect(entryValue(def, 'extends')).toBe('')
 		expect(entryValue(def, 'aliases')).toBe('author: by')
+	})
+})
+
+describe('renameReferences', () => {
+	const files = {
+		valueTypes: { rating: { number: [0, 10] }, ratings: { list: 'rating' }, other: 'string' },
+		properties: {
+			a: 'rating',
+			b: { rating: true, default: 5 },
+			c: { list: { rating: true } },
+			title: 'string',
+		},
+		objects: {
+			book: { properties: ['title', 'a'], required: ['title'] },
+			film: { folder: 'Films', properties: ['a'] },
+		},
+	}
+
+	it('renames a value type and every use of it', () => {
+		expect(renameReferences(files, 'valueTypes', 'rating', 'score')).toEqual([
+			{ file: 'valueTypes', entry: 'rating', name: 'score', value: { number: [0, 10] } },
+			{ file: 'valueTypes', entry: 'ratings', name: 'ratings', value: { list: 'score' } },
+			{ file: 'properties', entry: 'a', name: 'a', value: 'score' },
+			{ file: 'properties', entry: 'b', name: 'b', value: { score: true, default: 5 } },
+			{ file: 'properties', entry: 'c', name: 'c', value: { list: { score: true } } },
+		])
+	})
+
+	it('renames a property and every object listing it', () => {
+		expect(renameReferences(files, 'properties', 'title', 'name')).toEqual([
+			{ file: 'properties', entry: 'title', name: 'name', value: 'string' },
+			{
+				file: 'objects',
+				entry: 'book',
+				name: 'book',
+				value: { properties: ['name', 'a'], required: ['name'] },
+			},
+		])
+	})
+
+	it('refuses an existing name', () => {
+		expect(() => renameReferences(files, 'properties', 'a', 'title')).toThrow(
+			'`title` already exists.'
+		)
 	})
 })
