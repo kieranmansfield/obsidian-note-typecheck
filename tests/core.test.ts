@@ -673,3 +673,173 @@ describe('invalid links to the body', () => {
 		expect(insertBody('No frontmatter', ['x'])).toBe('x\n\nNo frontmatter')
 	})
 })
+
+describe('patterns', () => {
+	const { registry: reg, errors: errs } = parseSchema({
+		place: {
+			fields: {
+				isbn: { string: true, pattern: '97[89]\\d{10}' },
+				codes: { list: { string: true, pattern: '[A-Z]{3}' } },
+			},
+		},
+	})
+	const isbn = reg.types.place.fields.isbn.spec
+	const fixOf = (r: ReturnType<typeof checkValue>) => (!r.ok && 'fixed' in r ? r.fixed : 'NOFIX')
+
+	it('parses', () => {
+		expect(errs).toEqual([])
+		expect(isbn).toEqual({ kind: 'string', pattern: '97[89]\\d{10}' })
+	})
+
+	it('matches the whole value', () => {
+		expect(checkValue(isbn, '9780306406157').ok).toBe(true)
+		expect(checkValue(isbn, 'x9780306406157').ok).toBe(false)
+		expect(checkValue(isbn, '97803064061570').ok).toBe(false)
+		expect(fixOf(checkValue(isbn, 'abc'))).toBe('NOFIX')
+	})
+
+	it('fixes only what is certain', () => {
+		expect(fixOf(checkValue(isbn, ' 9780306406157 '))).toBe('9780306406157')
+		expect(fixOf(checkValue(isbn, 9780306406157))).toBe('9780306406157')
+		expect(fixOf(checkValue(isbn, 12))).toBe('NOFIX')
+	})
+
+	it('works in lists', () => {
+		const codes = reg.types.place.fields.codes.spec
+		expect(checkValue(codes, ['LHR', 'JFK']).ok).toBe(true)
+		expect(checkValue(codes, ['LHR', 'jfk']).ok).toBe(false)
+	})
+
+	it('reports bad patterns', () => {
+		const r = parseSchema({
+			t: {
+				fields: {
+					a: { string: true, pattern: '(' },
+					b: { number: true, pattern: '\\d' },
+					c: { string: true, pattern: 3 },
+				},
+			},
+		})
+		expect(r.errors).toHaveLength(3)
+		expect(Object.keys(r.registry.types.t.fields)).toEqual([])
+	})
+})
+
+describe('kinds', () => {
+	const { registry: reg, errors: errs } = parseSchema({
+		place: {
+			fields: {
+				coords: 'latlng',
+				home: { latlng: true, required: true },
+				stops: { list: 'latlng' },
+				lat: 'latitude',
+			},
+		},
+		kinds: {
+			latlng: { string: true, pattern: '-?\\d+(\\.\\d+)?, ?-?\\d+(\\.\\d+)?' },
+			latitude: { number: [-90, 90] },
+			gps: 'latlng',
+		},
+	})
+	const LATLNG = { kind: 'string', pattern: '-?\\d+(\\.\\d+)?, ?-?\\d+(\\.\\d+)?' }
+
+	it('is not a type, and resolves to its spec', () => {
+		expect(errs).toEqual([])
+		expect(Object.keys(reg.types)).toEqual(['place'])
+		const f = reg.types.place.fields
+		expect(f.coords).toEqual({ spec: LATLNG, required: false })
+		expect(f.home).toEqual({ spec: LATLNG, required: true })
+		expect(f.stops.spec).toEqual({ kind: 'list', of: LATLNG })
+		expect(f.lat.spec).toEqual({ kind: 'number', min: -90, max: 90 })
+	})
+
+	it('checks notes', () => {
+		const run = (fm: Frontmatter) =>
+			checkNote({ path: 'x.md', frontmatter: fm }, reg, OPTS).map((d) => d.code)
+		expect(run({ type: 'place', home: '51.5, -0.12', lat: 51.5 })).toEqual([])
+		expect(run({ type: 'place', home: 'London', lat: 91 })).toEqual([
+			'invalid-value',
+			'invalid-value',
+		])
+	})
+
+	it('reports bad kinds', () => {
+		const r = parseSchema({
+			kinds: {
+				string: { number: true }, // shadows a built-in
+				later: 'nope', // unknown
+				withDefault: { string: true, default: 'x' }, // fields only
+			},
+			t: { fields: { a: 'ghost', b: { latlng: 'yes' } } },
+		})
+		expect(r.errors).toHaveLength(5)
+		expect(parseSchema({ kinds: [1] }).errors).toHaveLength(1)
+	})
+})
+
+describe('extends', () => {
+	const { registry: reg, errors: errs } = parseSchema({
+		comic: {
+			extends: 'book',
+			fields: { format: { enum: ['comic'], required: true }, rating: { number: [0, 10] } },
+		},
+		book: {
+			extends: 'media',
+			folder: 'Books',
+			fields: { author: { string: true, required: true } },
+			aliases: { title: ['name'] }, // a parent's field
+		},
+		media: {
+			strict: 'strict',
+			fields: { title: 'string', rating: { number: [1, 5] } },
+			aliases: { rating: ['stars'] },
+		},
+	})
+	const run = (fm: Frontmatter) =>
+		checkNote({ path: 'x.md', frontmatter: fm }, reg, OPTS).map((d) => d.code)
+
+	it('inherits fields, aliases and strictness, not the folder', () => {
+		expect(errs).toEqual([])
+		const comic = reg.types.comic
+		expect(Object.keys(comic.fields).sort()).toEqual(['author', 'format', 'rating', 'title'])
+		expect(comic.fields.rating.spec).toEqual({ kind: 'number', min: 0, max: 10 })
+		expect(comic.aliases).toEqual({ name: 'title', stars: 'rating' })
+		expect(comic.strictness).toBe('strict')
+		expect(comic.folder).toBeUndefined()
+		expect(comic.extends).toBe('book')
+	})
+
+	it('checks a note against the whole chain', () => {
+		expect(run({ type: 'comic', author: 'A', format: 'comic', rating: 8 })).toEqual([])
+		expect(run({ type: 'comic', format: 'comic', name: 'X', extra: 1 })).toEqual([
+			'alias',
+			'unknown-field',
+			'missing-required',
+		])
+	})
+
+	it('reports unknown parents and cycles', () => {
+		const r = parseSchema({
+			a: { extends: 'b', fields: { x: 'string' } },
+			b: { extends: 'a' },
+			c: { extends: 'c' },
+			d: { extends: 'ghost' },
+			e: { extends: 'common' },
+			f: { extends: ['a'] },
+			common: { extends: 'a' },
+		})
+		expect(r.errors).toHaveLength(6)
+		expect(Object.keys(r.registry.types).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+	})
+})
+
+describe('one-value enums', () => {
+	it('fill in their only value as a safe fix', () => {
+		const { registry: reg } = parseSchema({
+			comic: { fields: { format: { enum: ['comic'], required: true } } },
+		})
+		const [d] = checkNote({ path: 'x.md', frontmatter: { type: 'comic' } }, reg, OPTS)
+		expect(d.code).toBe('missing-required')
+		expect(d.fix).toMatchObject({ tier: 'safe', patch: { set: { format: 'comic' } } })
+	})
+})

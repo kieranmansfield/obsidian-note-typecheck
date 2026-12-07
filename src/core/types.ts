@@ -5,7 +5,8 @@ export type Frontmatter = Record<string, unknown>
 export type Strictness = 'strict' | 'standard' | 'loose'
 
 export type ValueSpec =
-	| { kind: 'string' }
+	// pattern: regex source, matched against the whole value
+	| { kind: 'string'; pattern?: string }
 	| { kind: 'boolean' }
 	| { kind: 'date' }
 	| { kind: 'number'; min?: number; max?: number }
@@ -22,6 +23,8 @@ export interface FieldDef {
 
 export interface TypeDef {
 	name: string
+	// parent type; its fields and aliases are already merged in
+	extends?: string
 	folder?: string
 	strictness?: Strictness
 	fields: Record<string, FieldDef>

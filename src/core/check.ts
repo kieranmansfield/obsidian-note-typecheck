@@ -97,10 +97,25 @@ function checkSingle(spec: ValueSpec, v: unknown): ValueResult | null {
 	return 'fixed' in inner ? fail(msg, inner.fixed) : fail(`${msg} ${inner.message}`)
 }
 
-function checkString(v: unknown): ValueResult {
-	if (typeof v === 'string') return OK
+// ponytail: the schema's own regexes run unguarded; a catastrophic pattern stalls Check vault.
+// Cap pattern length or time it if that ever bites.
+const PATTERNS = new Map<string, RegExp>()
+function wholeMatch(pattern: string, text: string): boolean {
+	let re = PATTERNS.get(pattern)
+	if (!re) PATTERNS.set(pattern, (re = new RegExp(`^(?:${pattern})$`)))
+	return re.test(text)
+}
+
+function checkString(spec: { pattern?: string }, v: unknown): ValueResult {
 	const coerce = typeof v === 'number' || typeof v === 'boolean'
-	return fail(`Expected text, got ${show(v)}.`, coerce ? String(v) : undefined)
+	if (typeof v !== 'string' && !coerce) return fail(`Expected text, got ${show(v)}.`)
+	const text = String(v)
+	if (!spec.pattern || wholeMatch(spec.pattern, text)) {
+		return coerce ? fail(`Expected text, got ${show(v)}.`, text) : OK
+	}
+	const msg = `${show(v)} doesn't match the pattern ${spec.pattern}.`
+	const trimmed = text.trim()
+	return trimmed !== text && wholeMatch(spec.pattern, trimmed) ? fail(msg, trimmed) : fail(msg)
 }
 
 function checkNumber(spec: { min?: number; max?: number }, v: unknown): ValueResult {
@@ -177,7 +192,7 @@ function checkList(of: ValueSpec, v: unknown): ValueResult {
 function checkKind(spec: ValueSpec, v: unknown): ValueResult {
 	switch (spec.kind) {
 		case 'string':
-			return checkString(v)
+			return checkString(spec, v)
 		case 'number':
 			return checkNumber(spec, v)
 		case 'boolean':
@@ -595,12 +610,15 @@ function checkMissing(key: string, field: FieldDef, { fm, type }: Ctx): Diagnost
 		(old) => type.aliases[old] === key && !isEmpty(fm[old])
 	)
 	if (viaAlias) return []
+	// An enum of one value has only one possible answer: safe. A default is a guess: suggested.
+	const only = field.spec.kind === 'enum' && field.spec.values.length === 1
+	const value = only && field.spec.kind === 'enum' ? field.spec.values[0] : field.default
 	const fix: Fix | undefined =
-		field.default !== undefined
+		value !== undefined
 			? {
-					tier: 'suggested',
-					label: `Set ${key} to ${show(field.default)}`,
-					patch: { set: { [key]: field.default } },
+					tier: only ? 'safe' : 'suggested',
+					label: `Set ${key} to ${show(value)}`,
+					patch: { set: { [key]: value } },
 				}
 			: undefined
 	return [
