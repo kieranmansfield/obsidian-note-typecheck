@@ -23,19 +23,30 @@ export interface FieldDef {
 
 export interface TypeDef {
 	name: string
-	// parent type; its fields and aliases are already merged in
+	// parent object; its properties and required flags are already merged in
 	extends?: string
 	folder?: string
 	strictness?: Strictness
+	// the object's properties, as their vault-wide definitions, with its required flags
 	fields: Record<string, FieldDef>
-	// old name -> canonical field name
-	aliases: Record<string, string>
+}
+
+/** A property, defined once for the whole vault. */
+export interface PropertyDef {
+	spec: ValueSpec
+	default?: unknown
+	// old names, renamed to this property on any note
+	aliases: string[]
 }
 
 export interface Registry {
+	// objects (note types)
 	types: Record<string, TypeDef>
-	// Top-level `common:` in the schema: fields every typed note may have.
-	common?: TypeDef
+	// properties every object may have (the reserved `shared` object)
+	shared?: TypeDef
+	properties: Record<string, PropertyDef>
+	// old name -> property, from every property's aliases
+	aliases: Record<string, string>
 }
 
 export type Severity = 'error' | 'warning' | 'hint'

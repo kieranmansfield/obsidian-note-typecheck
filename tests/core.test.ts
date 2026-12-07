@@ -4,7 +4,7 @@ import { applyPatch, fixSafe, insertBody } from '../src/core/fixes'
 import { globToRegExp, isIgnored } from '../src/core/ignore'
 import { renderReport } from '../src/core/report'
 import { propertyTypes, typeChanges } from '../src/core/property-types'
-import { parseSchema } from '../src/core/schema'
+import { parseLegacySchema as parseSchema } from '../src/core/convert'
 import type { CheckOptions, Frontmatter, ValueSpec } from '../src/core/types'
 
 // The plan's example schema, as parseYaml returns it.
@@ -45,7 +45,7 @@ describe('parseSchema', () => {
 		})
 		expect(registry.types.book.fields.tags.spec).toEqual({ kind: 'list', of: { kind: 'string' } })
 		expect(registry.types.book.fields.editors.spec).toEqual({ kind: 'list', of: { kind: 'link' } })
-		expect(registry.types.book.aliases).toEqual({
+		expect(registry.aliases).toEqual({
 			writer: 'author',
 			by: 'author',
 			start_date: 'started',
@@ -54,7 +54,10 @@ describe('parseSchema', () => {
 	})
 
 	it('accepts empty input', () => {
-		expect(parseSchema(null)).toEqual({ registry: { types: {} }, errors: [] })
+		expect(parseSchema(null)).toEqual({
+			registry: { types: {}, properties: {}, aliases: {} },
+			errors: [],
+		})
 	})
 
 	it('reports bad entries and keeps the good ones', () => {
@@ -163,8 +166,9 @@ describe('checkNote', () => {
 		expect(check({ ...BOOK, rating: 4, tags: ['sf'], aliases: ['x'], cssclasses: [] })).toEqual([])
 	})
 
-	it('ignores untyped notes outside typed folders', () => {
-		expect(check({ title: 1 }, 'Inbox/x.md')).toEqual([])
+	it('checks properties on untyped notes outside typed folders', () => {
+		expect(check({ title: 1 }, 'Inbox/x.md').map((d) => d.code)).toEqual(['invalid-value'])
+		expect(check({ whatever: 1 }, 'Inbox/x.md')).toEqual([])
 		expect(check(undefined as unknown as Frontmatter, 'Inbox/x.md')).toEqual([])
 	})
 
@@ -283,11 +287,11 @@ describe('several types', () => {
 		])
 	})
 
-	it('lets the first type win a conflicting field, and says so', () => {
+	it('gives a field two types declare differently one definition: a tie goes to the first', () => {
 		const ds = run({ type: ['zettel', 'domain'], hub: '[[A]]', quick: true })
-		expect(ds[0]).toMatchObject({ code: 'field-conflict', field: 'hub' })
 		// zettel declares hub as a list, so the link is wrapped, never flip-flopped
-		expect(ds[1].fix?.patch).toEqual({ set: { hub: ['[[A]]'] } })
+		expect(ds.map((d) => d.code)).toEqual(['invalid-value'])
+		expect(ds[0].fix?.patch).toEqual({ set: { hub: ['[[A]]'] } })
 		const fm: Frontmatter = { type: ['zettel', 'domain'], hub: '[[A]]', quick: true }
 		fixSafe('x.md', fm, multi, { typeKeys: ['type'], strictness: 'loose' })
 		expect(fm.hub).toEqual(['[[A]]'])
@@ -344,19 +348,16 @@ describe('common fields', () => {
 		expect(run({ type: 'zettel', emoji: 'x' }).map((d) => d.code)).toEqual(['alias'])
 	})
 
-	it('yields to a type that declares the same field, without a conflict', () => {
-		const ds = run({ type: 'zettel', hub: 'a' })
-		expect(ds.map((d) => d.code)).toEqual(['invalid-value'])
-		expect(ds[0].fix?.patch).toEqual({ set: { hub: ['a'] } })
+	it('shares one definition with the types: a tie goes to the first declared', () => {
+		expect(run({ type: 'zettel', hub: 'a' })).toEqual([])
 	})
 
-	it("never blocks a type's old name", () => {
-		const { registry: r } = parseSchema({
+	it('reports an old name that is also a property', () => {
+		const { errors: e } = parseSchema({
 			common: { fields: { author: 'string' } },
 			book: { fields: { authors: { list: 'string' } }, aliases: { authors: ['author'] } },
 		})
-		const ds = checkNote({ path: 'x.md', frontmatter: { type: 'book', author: ['A'] } }, r, OPTS)
-		expect(ds.map((d) => d.code)).toEqual(['alias'])
+		expect(e).toEqual(['properties.yaml: authors: alias `author` is also a property.'])
 	})
 
 	it('rejects folder and strict', () => {
@@ -544,18 +545,16 @@ describe('property types', () => {
 		zettel: { fields: { hub: { list: { link: true } }, title: 'string' } },
 	})
 
-	it('maps each field to an Obsidian type, skipping conflicts and built-ins', () => {
+	it('maps each property to an Obsidian type, skipping built-ins', () => {
 		expect(propertyTypes(reg)).toEqual({
-			types: {
-				title: 'text',
-				authors: 'multitext',
-				rating: 'number',
-				done: 'checkbox',
-				started: 'date',
-				status: 'text',
-				icon: 'text',
-			},
-			conflicts: ['hub'],
+			title: 'text',
+			authors: 'multitext',
+			rating: 'number',
+			done: 'checkbox',
+			started: 'date',
+			status: 'text',
+			hub: 'text',
+			icon: 'text',
 		})
 	})
 
@@ -803,7 +802,7 @@ describe('extends', () => {
 		const comic = reg.types.comic
 		expect(Object.keys(comic.fields).sort()).toEqual(['author', 'format', 'rating', 'title'])
 		expect(comic.fields.rating.spec).toEqual({ kind: 'number', min: 0, max: 10 })
-		expect(comic.aliases).toEqual({ name: 'title', stars: 'rating' })
+		expect(reg.aliases).toEqual({ name: 'title', stars: 'rating' })
 		expect(comic.strictness).toBe('strict')
 		expect(comic.folder).toBeUndefined()
 		expect(comic.extends).toBe('book')

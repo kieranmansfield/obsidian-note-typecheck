@@ -3,7 +3,7 @@ import { checkNote } from './core/check'
 import { fixSafe, insertBody } from './core/fixes'
 import { isIgnored } from './core/ignore'
 import { renderReport } from './core/report'
-import { parseSchema } from './core/schema'
+import { parseLegacySchema as parseSchema } from './core/convert'
 import type { CheckOptions, Fix, Frontmatter, Registry } from './core/types'
 import { fixPreview, type PlannedFix, type Preview, PreviewModal } from './obsidian/fix-modal'
 import {
@@ -275,13 +275,13 @@ export default class NoteTypecheckPlugin extends Plugin {
 	async setPropertyTypes(): Promise<void> {
 		const schema = await this.loadSchema()
 		if (!schema) return
-		const { types, conflicts } = propertyTypes(schema.registry)
+		const types = propertyTypes(schema.registry)
 		const current = await this.currentTypes()
 		if (!current) return
 		const changes = typeChanges(types, current)
 		if (!changes.length) new Notice('Property types already match the schema.')
 		else
-			new PreviewModal(this.app, typesPreview(changes, conflicts), () =>
+			new PreviewModal(this.app, typesPreview(changes), () =>
 				this.writeTypes(types, changes.length)
 			).open()
 	}
@@ -326,19 +326,15 @@ const typeName = (type: string | undefined) => (type ? (TYPE_NAMES[type] ?? type
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-function typesPreview(changes: TypeChange[], conflicts: string[]): Preview {
-	const groups = [
-		{
-			heading: 'Changes',
-			items: changes.map((c) => `${c.property}: ${typeName(c.from)} → ${typeName(c.to)}`),
-		},
-	]
-	if (conflicts.length) {
-		groups.push({ heading: 'Left alone: the schema types disagree', items: conflicts })
-	}
+function typesPreview(changes: TypeChange[]): Preview {
 	return {
 		title: 'Set property types',
-		summary: `${changes.length} properties get the type their schema field implies.`,
-		groups,
+		summary: `${changes.length} properties get the type their definition implies.`,
+		groups: [
+			{
+				heading: 'Changes',
+				items: changes.map((c) => `${c.property}: ${typeName(c.from)} → ${typeName(c.to)}`),
+			},
+		],
 	}
 }

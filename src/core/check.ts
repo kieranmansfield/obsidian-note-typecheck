@@ -6,6 +6,7 @@ import type {
 	Fix,
 	Frontmatter,
 	Note,
+	PropertyDef,
 	Registry,
 	Severity,
 	Strictness,
@@ -241,15 +242,13 @@ function resolveName(name: string, registry: Registry): string | null {
 	return ci.length === 1 ? ci[0] : null
 }
 
-// ---------- merging several types ----------
+// ---------- merging several objects ----------
 
 interface Merged {
 	label: string // "`a` or `b`"
 	fields: Record<string, FieldDef>
 	aliases: Record<string, string>
 	strictness: Strictness | undefined
-	// field -> message, for fields two types declare differently
-	conflicts: Record<string, string>
 }
 
 function strictest(types: TypeDef[]): Strictness | undefined {
@@ -260,55 +259,20 @@ function strictest(types: TypeDef[]): Strictness | undefined {
 	return best
 }
 
-/** The first type to declare a field wins, so safe fixes can never undo each other. */
-function mergeFields(types: TypeDef[]) {
+/** The union of the objects' properties (and shared ones); required if any object requires it. */
+function merge(types: TypeDef[], registry: Registry): Merged {
 	const fields: Record<string, FieldDef> = {}
-	const owner: Record<string, string> = {}
-	const conflicts: Record<string, string> = {}
-	for (const t of types) {
+	for (const t of registry.shared ? [...types, registry.shared] : types) {
 		for (const [key, f] of Object.entries(t.fields)) {
 			const prev = own(fields, key)
-			if (!prev) {
-				fields[key] = { ...f }
-				owner[key] = t.name
-				continue
-			}
-			const differs = JSON.stringify(prev.spec) !== JSON.stringify(f.spec)
-			if (differs && !own(conflicts, key)) {
-				conflicts[key] =
-					`\`${key}\` is declared differently by \`${owner[key]}\` and \`${t.name}\`; checking it as \`${owner[key]}\` declares it.`
-			}
-			prev.required = prev.required || f.required
-			if (prev.default === undefined) prev.default = f.default
+			fields[key] = prev ? { ...prev, required: prev.required || f.required } : f
 		}
-	}
-	return { fields, conflicts }
-}
-
-function mergeAliases(types: TypeDef[], fields: Record<string, FieldDef>) {
-	const aliases: Record<string, string> = {}
-	for (const t of types) {
-		for (const [old, canonical] of Object.entries(t.aliases)) {
-			// a declared field of another type is never an old name
-			if (!own(aliases, old) && !own(fields, old)) aliases[old] = canonical
-		}
-	}
-	return aliases
-}
-
-/** Common fields fill in what no type declares; a type's own declaration wins, silently. */
-function merge(types: TypeDef[], common?: TypeDef): Merged {
-	const { fields, conflicts } = mergeFields(types)
-	const aliases = mergeAliases(common ? [...types, common] : types, fields)
-	for (const [key, f] of Object.entries(common?.fields ?? {})) {
-		if (!own(fields, key) && !own(aliases, key)) fields[key] = f
 	}
 	return {
 		label: types.map((t) => `\`${t.name}\``).join(' or '),
 		fields,
-		aliases,
+		aliases: registry.aliases,
 		strictness: strictest(types),
-		conflicts,
 	}
 }
 
@@ -345,7 +309,7 @@ function typesFromKey(
 	const list = Array.isArray(raw)
 	const names = (list ? raw : [raw]) as unknown[]
 	if (!names.every((n): n is string => typeof n === 'string')) {
-		const message = `\`${key}\` must be a type name or a list of them, got ${show(raw)}.`
+		const message = `\`${key}\` must be an object name or a list of them, got ${show(raw)}.`
 		const diags: Diagnostic[] = isPrimary
 			? [{ severity: 'error', code: 'invalid-type', field: key, message }]
 			: []
@@ -363,7 +327,7 @@ function typesFromKey(
 			severity: 'error',
 			code: 'unknown-type',
 			field: key,
-			message: `Unknown type \`${n.trim()}\`.`,
+			message: `Unknown object \`${n.trim()}\`.`,
 		}))
 	// Same shape (text or list), canonical spelling.
 	const fixed = list ? known : known[0]
@@ -404,6 +368,9 @@ function resolveTypes(note: Note, fm: Frontmatter, registry: Registry, typeKeys:
 interface Ctx {
 	fm: Frontmatter
 	type: Merged
+	// whether the note is one or more objects; only then do strictness and required apply
+	typed: boolean
+	properties: Record<string, PropertyDef>
 	strictness: Strictness
 	invalidTag?: InvalidTag
 	linksToBody?: boolean
@@ -561,7 +528,7 @@ function checkUnknown(key: string, { type, strictness }: Ctx): Diagnostic[] {
 			severity,
 			code: 'unknown-field',
 			field: key,
-			message: `\`${key}\` is not a field of ${type.label}.`,
+			message: `\`${key}\` is not a property of ${type.label}.`,
 		},
 	]
 }
@@ -570,15 +537,11 @@ function checkField(
 	key: string,
 	value: unknown,
 	field: FieldDef,
-	{ type, invalidTag, linksToBody }: Ctx
+	{ invalidTag, linksToBody }: Ctx
 ): Diagnostic[] {
 	if (isEmpty(value)) return [] // reported as missing, if required
-	const diags: Diagnostic[] = []
-	const conflict = own(type.conflicts, key)
-	if (conflict)
-		diags.push({ severity: 'warning', code: 'field-conflict', field: key, message: conflict })
 	const r = checkValue(field.spec, value)
-	if (r.ok) return diags
+	if (r.ok) return []
 	const fix: Fix | undefined =
 		'fixed' in r
 			? {
@@ -587,21 +550,27 @@ function checkField(
 					patch: { set: { [key]: r.fixed } },
 				}
 			: (tagFix(key, value, field.spec, invalidTag) ?? bodyFix(key, value, linksToBody))
-	diags.push({
-		severity: 'error',
-		code: 'invalid-value',
-		field: key,
-		message: `\`${key}\`: ${r.message}`,
-		fix,
-	})
-	return diags
+	return [
+		{
+			severity: 'error',
+			code: 'invalid-value',
+			field: key,
+			message: `\`${key}\`: ${r.message}`,
+			fix,
+		},
+	]
 }
 
 function checkPresent(key: string, value: unknown, ctx: Ctx): Diagnostic[] {
 	const canonical = own(ctx.type.aliases, key)
 	if (canonical) return [checkAlias(key, value, canonical, ctx)]
 	const field = own(ctx.type.fields, key)
-	return field ? checkField(key, value, field, ctx) : checkUnknown(key, ctx)
+	if (field) return checkField(key, value, field, ctx)
+	// Not one of the note's objects' properties: still checked if the vault defines it.
+	const property = own(ctx.properties, key)
+	const unknown = ctx.typed ? checkUnknown(key, ctx) : []
+	if (!property) return unknown
+	return [...checkField(key, value, { spec: property.spec, required: false }, ctx), ...unknown]
 }
 
 function checkMissing(key: string, field: FieldDef, { fm, type }: Ctx): Diagnostic[] {
@@ -626,7 +595,7 @@ function checkMissing(key: string, field: FieldDef, { fm, type }: Ctx): Diagnost
 			severity: 'error',
 			code: 'missing-required',
 			field: key,
-			message: `Required field \`${key}\` is missing.`,
+			message: `Required property \`${key}\` is missing.`,
 			fix,
 		},
 	]
@@ -654,27 +623,32 @@ export function checkNote(note: Note, registry: Registry, options: CheckOptions)
 
 	const typeKeys = options.typeKeys.length ? options.typeKeys : ['type']
 	const { types, diags } = resolveTypes(note, fm, registry, typeKeys)
-	const type = merge(types, registry.common)
+	const type = merge(types, registry)
 	const handled = (key: string) =>
 		ignored.has(key) || key === IGNORE_KEY || own(type.aliases, key) !== undefined
 	diags.push(...checkEmpty(fm, options, handled))
-	if (!types.length) return diags // untyped notes are otherwise out of scope
 
+	const typed = types.length > 0
 	const ctx: Ctx = {
 		fm,
 		type,
+		typed,
+		properties: registry.properties,
 		strictness: type.strictness ?? options.strictness,
 		invalidTag: options.invalidTag,
 		linksToBody: options.linksToBody,
 	}
-	// A type key is checked as a field only when some type declares it.
+	// An object key is checked as a property only when the vault defines it.
 	const skip = (key: string) =>
-		ignored.has(key) || key === IGNORE_KEY || (typeKeys.includes(key) && !own(type.fields, key))
+		ignored.has(key) ||
+		key === IGNORE_KEY ||
+		(typeKeys.includes(key) && !own(registry.properties, key))
 
 	for (const [key, value] of Object.entries(fm)) {
 		if (skip(key) || ignored.has(own(type.aliases, key) ?? '')) continue
 		diags.push(...checkPresent(key, value, ctx))
 	}
+	if (!typed) return diags
 	for (const [key, field] of Object.entries(type.fields)) {
 		if (!ignored.has(key)) diags.push(...checkMissing(key, field, ctx))
 	}

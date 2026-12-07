@@ -1,19 +1,47 @@
-import type { FieldDef, Registry, Strictness, TypeDef, ValueSpec } from './types'
+import type { FieldDef, PropertyDef, Registry, Strictness, TypeDef, ValueSpec } from './types'
 
 export interface SchemaResult {
 	registry: Registry
 	errors: string[]
 }
 
+/** The three schema files, as `parseYaml` returns them (undefined when a file is missing). */
+export interface SchemaFiles {
+	valueTypes: unknown
+	properties: unknown
+	objects: unknown
+}
+
+type SchemaFile = keyof SchemaFiles
+
+const SCHEMA_FILES: Record<SchemaFile, string> = {
+	valueTypes: 'value-types.yaml',
+	properties: 'properties.yaml',
+	objects: 'objects.yaml',
+}
+
 const SCALARS = ['string', 'number', 'boolean', 'date'] as const
 const BUILTIN = [...SCALARS, 'enum', 'link', 'list']
-// Reserved top-level keys: fields shared by every type, and named value kinds. Neither is a type.
-const COMMON = 'common'
-const KINDS = 'kinds'
+// Reserved object: properties every object may have. It is not an object itself.
+export const SHARED = 'shared'
 const STRICTNESS: Strictness[] = ['strict', 'standard', 'loose']
+
+/** Value types the plugin defines; a value-types.yaml entry of the same name replaces one. */
+export const READY_MADE: Record<string, ValueSpec> = {
+	email: { kind: 'string', pattern: '[^\\s@]+@[^\\s@]+\\.[^\\s@]+' },
+	url: { kind: 'string', pattern: 'https?://\\S+' },
+	phone: { kind: 'string', pattern: '(?=(?:\\D*\\d){7})[+\\d\\s().-]+' },
+	latlng: {
+		kind: 'string',
+		pattern:
+			'-?(?:90(?:\\.0+)?|[1-8]?\\d(?:\\.\\d+)?),\\s*-?(?:180(?:\\.0+)?|(?:1[0-7]\\d|[1-9]?\\d)(?:\\.\\d+)?)',
+	},
+}
 
 type Kinds = Record<string, ValueSpec>
 type Err = (msg: string) => void
+// errors for one entry of one file
+type ErrFor = (entry: string | null) => Err
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
 	typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -21,54 +49,51 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 const own = <T>(obj: Record<string, T>, key: string): T | undefined =>
 	Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined
 
+const isNames = (v: unknown): v is string[] =>
+	Array.isArray(v) && v.every((n) => typeof n === 'string')
+
+/** A map file's entries; anything else is reported and read as empty. */
+function entries(raw: unknown, err: Err): [string, unknown][] {
+	if (raw === null || raw === undefined) return []
+	if (isObject(raw)) return Object.entries(raw)
+	err('must be a map of names to definitions.')
+	return []
+}
+
 /**
- * Turn the parsed schema YAML (a plain object) into a Registry.
+ * Turn the three parsed schema files into a Registry.
  * Bad entries are reported in `errors` and skipped; the rest still loads.
  */
-export function parseSchema(raw: unknown): SchemaResult {
+export function parseSchemaFiles(files: SchemaFiles): SchemaResult {
 	const errors: string[] = []
-	const types: Record<string, TypeDef> = {}
-
-	if (raw === null || raw === undefined) return { registry: { types }, errors }
-	if (!isObject(raw)) {
-		return { registry: { types }, errors: ['Schema must be a map of type names to definitions.'] }
+	const errFor =
+		(file: SchemaFile): ErrFor =>
+		(entry) =>
+		(msg) =>
+			errors.push(`${SCHEMA_FILES[file]}: ${entry === null ? '' : `${entry}: `}${msg}`)
+	const kinds = parseValueTypes(files.valueTypes, errFor('valueTypes'))
+	const properties = parseProperties(files.properties, kinds, errFor('properties'))
+	const registry: Registry = {
+		types: {},
+		properties,
+		aliases: aliasMap(properties, errFor('properties')),
 	}
-
-	const registry: Registry = { types }
-	const kinds = parseKinds(own(raw, KINDS), (msg) => errors.push(`${KINDS}: ${msg}`))
-	for (const [name, def] of Object.entries(raw)) {
-		if (name === KINDS) continue
-		const err = (msg: string) => errors.push(`${name}: ${msg}`)
-		const type = parseType(name, def, kinds, err)
-		if (!type) continue
-		if (name === COMMON) registry.common = asCommon(type, err)
-		else types[name] = type
-	}
-	resolveExtends(types, (name, msg) => errors.push(`${name}: ${msg}`))
+	// a property whose own definition is broken is reported once, in properties.yaml
+	const declared = new Set(isObject(files.properties) ? Object.keys(files.properties) : [])
+	parseObjects(files.objects, registry, declared, errFor('objects'))
 	return { registry, errors }
 }
 
-/** `common` is a type with no folder, strictness or parent; its aliases are checked here. */
-function asCommon(type: TypeDef, err: Err): TypeDef {
-	if (type.folder) err('`folder` does not apply to common fields.')
-	if (type.strictness) err('`strict` does not apply to common fields.')
-	if (type.extends) err('`extends` does not apply to common fields.')
-	delete type.extends
-	checkAliases(type, err)
-	return type
+/** Every value type's spec by name (ready-made included), ignoring errors. */
+export function valueTypeSpecs(raw: unknown): Record<string, ValueSpec> {
+	return parseValueTypes(raw, () => () => {})
 }
 
-/** `kinds:` names a value spec for reuse: `latlng: { string: true, pattern: ... }`. */
-function parseKinds(raw: unknown, err: Err): Kinds {
-	const kinds: Kinds = {}
-	if (raw === null || raw === undefined) return kinds
-	if (!isObject(raw)) {
-		err('must be a map of kind names to definitions.')
-		return kinds
-	}
-	// In order, so a kind may build on an earlier one.
-	for (const [name, def] of Object.entries(raw)) {
-		const e = (msg: string) => err(`kind \`${name}\`: ${msg}`)
+/** Ready-made value types, then the file's, in order: each may use an earlier one. */
+function parseValueTypes(raw: unknown, err: ErrFor): Kinds {
+	const kinds: Kinds = { ...READY_MADE }
+	for (const [name, def] of entries(raw, err(null))) {
+		const e = err(name)
 		if (BUILTIN.includes(name)) {
 			e('shadows a built-in kind.')
 			continue
@@ -76,7 +101,7 @@ function parseKinds(raw: unknown, err: Err): Kinds {
 		const field = parseField(def, kinds, e)
 		if (!field) continue
 		if (field.required || field.default !== undefined) {
-			e('`required` and `default` belong on fields, not kinds.')
+			e('`required` and `default` belong on properties and objects, not value types.')
 			continue
 		}
 		kinds[name] = field.spec
@@ -84,22 +109,99 @@ function parseKinds(raw: unknown, err: Err): Kinds {
 	return kinds
 }
 
-const TYPE_KEYS = ['extends', 'folder', 'strict', 'fields', 'aliases']
+function parseProperties(raw: unknown, kinds: Kinds, err: ErrFor): Record<string, PropertyDef> {
+	const properties: Record<string, PropertyDef> = {}
+	for (const [name, def] of entries(raw, err(null))) {
+		const e = err(name)
+		const { rest, aliases } = splitProperty(def, e)
+		const field = parseField(rest, kinds, e)
+		if (!field) continue
+		const property: PropertyDef = { spec: field.spec, aliases }
+		if (field.default !== undefined) property.default = field.default
+		properties[name] = property
+	}
+	return properties
+}
+
+/** A property's own keys (`aliases`) apart from its value spec; `required` is refused. */
+function splitProperty(def: unknown, err: Err): { rest: unknown; aliases: string[] } {
+	if (!isObject(def)) return { rest: def, aliases: [] }
+	const { aliases, required, ...rest } = def
+	if (required !== undefined) err('`required` belongs on objects, not properties.')
+	if (aliases === undefined) return { rest, aliases: [] }
+	if (typeof aliases === 'string') return { rest, aliases: [aliases] }
+	if (isNames(aliases)) return { rest, aliases }
+	err('`aliases` must be a name or a list of names.')
+	return { rest, aliases: [] }
+}
+
+function aliasMap(properties: Record<string, PropertyDef>, err: ErrFor): Record<string, string> {
+	const map: Record<string, string> = {}
+	for (const [name, { aliases }] of Object.entries(properties)) {
+		for (const old of aliases) {
+			const taken = own(map, old)
+			if (own(properties, old)) err(name)(`alias \`${old}\` is also a property.`)
+			else if (taken) err(name)(`alias \`${old}\` is already an alias of \`${taken}\`.`)
+			else map[old] = name
+		}
+	}
+	return map
+}
+
+const OBJECT_KEYS = ['extends', 'folder', 'strict', 'properties', 'required']
 
 // undefined: not set; null: set, but not a non-empty string
 const nonEmpty = (v: unknown): string | null | undefined =>
 	v === undefined ? undefined : typeof v === 'string' && v.trim() ? v.trim() : null
 
-function parseType(name: string, def: unknown, kinds: Kinds, err: Err): TypeDef | null {
-	def ??= {}
+function parseObjects(raw: unknown, registry: Registry, declared: Set<string>, err: ErrFor) {
+	const required = new Map<string, string[]>()
+	for (const [name, def] of entries(raw, err(null))) {
+		const e = err(name)
+		const parsed = parseObject(name, def ?? {}, registry.properties, declared, e)
+		if (!parsed) continue
+		required.set(name, parsed.required)
+		if (name !== SHARED) registry.types[name] = parsed.type
+		else registry.shared = asShared(parsed.type, e)
+	}
+	const markRequired = (t: TypeDef) => {
+		for (const p of required.get(t.name) ?? []) {
+			const field = own(t.fields, p)
+			if (field) t.fields[p] = { ...field, required: true }
+			else err(t.name)(`\`required\` lists \`${p}\`, which the object doesn't list.`)
+		}
+	}
+	resolveExtends(registry.types, err, markRequired)
+	if (registry.shared) markRequired(registry.shared)
+}
+
+function parseObject(
+	name: string,
+	def: unknown,
+	properties: Record<string, PropertyDef>,
+	declared: Set<string>,
+	err: Err
+): { type: TypeDef; required: string[] } | null {
 	if (!isObject(def)) {
 		err('definition must be a map.')
 		return null
 	}
-	const type: TypeDef = { name, fields: {}, aliases: {} }
+	const type: TypeDef = { name, fields: {} }
+	parseObjectSettings(def, type, err)
+	for (const p of names(def.properties, '`properties`', err)) {
+		const property = own(properties, p)
+		if (property) type.fields[p] = fieldOf(property)
+		else if (!declared.has(p)) err(`unknown property \`${p}\`.`)
+	}
+	const required = names(def.required, '`required`', err)
+	for (const key of Object.keys(def)) if (!OBJECT_KEYS.includes(key)) err(`unknown key \`${key}\`.`)
+	return { type, required }
+}
 
+/** `extends`, `folder` and `strict`. */
+function parseObjectSettings(def: Record<string, unknown>, type: TypeDef, err: Err) {
 	const parent = nonEmpty(def.extends)
-	if (parent === null) err('`extends` must be one type name.')
+	if (parent === null) err('`extends` must be one object name.')
 	else if (parent) type.extends = parent
 
 	const folder = nonEmpty(def.folder)
@@ -110,80 +212,59 @@ function parseType(name: string, def: unknown, kinds: Kinds, err: Err): TypeDef 
 		if (STRICTNESS.includes(def.strict as Strictness)) type.strictness = def.strict as Strictness
 		else err(`\`strict\` must be one of ${STRICTNESS.join(', ')}.`)
 	}
+}
 
-	parseFields(def.fields ?? {}, type, kinds, err)
-	parseAliases(def.aliases ?? {}, type, err)
-	for (const key of Object.keys(def)) if (!TYPE_KEYS.includes(key)) err(`unknown key \`${key}\`.`)
+const names = (v: unknown, what: string, err: Err): string[] => {
+	if (v === undefined || v === null) return []
+	if (isNames(v)) return v
+	err(`${what} must be a list of property names.`)
+	return []
+}
+
+const fieldOf = (p: PropertyDef): FieldDef =>
+	p.default === undefined
+		? { spec: p.spec, required: false }
+		: { spec: p.spec, required: false, default: p.default }
+
+/** `shared` has no folder, strictness or parent. */
+function asShared(type: TypeDef, err: Err): TypeDef {
+	if (type.folder) err('`folder` does not apply to shared.')
+	if (type.strictness) err('`strict` does not apply to shared.')
+	if (type.extends) err('`extends` does not apply to shared.')
+	delete type.folder
+	delete type.strictness
+	delete type.extends
 	return type
 }
 
-function parseFields(raw: unknown, type: TypeDef, kinds: Kinds, err: Err) {
-	if (!isObject(raw)) return err('`fields` must be a map.')
-	for (const [field, fdef] of Object.entries(raw)) {
-		const parsed = parseField(fdef, kinds, (msg) => err(`field \`${field}\`: ${msg}`))
-		if (parsed) type.fields[field] = parsed
-	}
-}
-
-// Targets are checked once inherited fields are in (resolveExtends).
-function parseAliases(raw: unknown, type: TypeDef, err: Err) {
-	if (!isObject(raw)) return err('`aliases` must be a map.')
-	for (const [canonical, olds] of Object.entries(raw)) {
-		const list = typeof olds === 'string' ? [olds] : olds
-		if (!Array.isArray(list) || !list.every((o) => typeof o === 'string')) {
-			err(`aliases for \`${canonical}\` must be a string or list of strings.`)
-			continue
-		}
-		for (const old of list) type.aliases[old] = canonical
-	}
-}
-
-/** A type's own aliases: each must name a field, and must not be one. */
-function checkAliases(type: TypeDef, err: Err) {
-	const reported = new Set<string>()
-	for (const [old, canonical] of Object.entries(type.aliases)) {
-		if (!own(type.fields, canonical) && !reported.has(canonical)) {
-			reported.add(canonical)
-			err(`alias target \`${canonical}\` is not a declared field.`)
-		}
-		if (own(type.fields, old)) {
-			err(`alias \`${old}\` is also a declared field.`)
-			delete type.aliases[old]
-		}
-	}
-}
-
 /**
- * Merge each type's parent into it, parents first: the child's fields and aliases win,
- * strictness is inherited, the folder is not. An unknown parent or a cycle drops `extends`.
+ * Merge each object's parent into it, parents first: the child's own properties come
+ * after the parent's, strictness is inherited, the folder is not. `after` runs once an
+ * object is merged, so a parent's required flags reach its children. An unknown parent
+ * or a cycle drops `extends`.
  */
-function resolveExtends(types: Record<string, TypeDef>, err: (name: string, msg: string) => void) {
+function resolveExtends(types: Record<string, TypeDef>, err: ErrFor, after: (t: TypeDef) => void) {
 	const done = new Set<string>()
 	const visit = (t: TypeDef, chain: string[]): void => {
 		if (done.has(t.name)) return
 		done.add(t.name)
 		const parent = t.extends ? own(types, t.extends) : undefined
-		let merged = false
-		if (t.extends && !parent) err(t.name, `extends unknown type \`${t.extends}\`.`)
+		if (t.extends && !parent) err(t.name)(`extends unknown object \`${t.extends}\`.`)
 		else if (parent && [...chain, t.name].includes(parent.name)) {
-			err(t.name, `extends \`${parent.name}\`, which leads back to \`${t.name}\`.`)
+			err(t.name)(`extends \`${parent.name}\`, which leads back to \`${t.name}\`.`)
+			delete t.extends
 		} else if (parent) {
 			visit(parent, [...chain, t.name])
 			t.fields = { ...parent.fields, ...t.fields }
 			t.strictness = t.strictness ?? parent.strictness
-			merged = true
 		}
-		checkAliases(t, (msg) => err(t.name, msg))
-		if (!merged || !parent) return void delete t.extends
-		// Parent aliases arrive checked; a child's own field or alias of the same name wins.
-		for (const [old, canonical] of Object.entries(parent.aliases)) {
-			if (!own(t.aliases, old) && !own(t.fields, old)) t.aliases[old] = canonical
-		}
+		if (!parent) delete t.extends
+		after(t)
 	}
 	for (const t of Object.values(types)) visit(t, [])
 }
 
-function parseField(def: unknown, kinds: Kinds, err: Err): FieldDef | null {
+export function parseField(def: unknown, kinds: Kinds, err: Err): FieldDef | null {
 	const isKind = (k: string) => BUILTIN.includes(k) || own(kinds, k) !== undefined
 	// shorthand: `title: string`, `coords: latlng`
 	if (typeof def === 'string') {

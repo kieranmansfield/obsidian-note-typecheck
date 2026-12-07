@@ -16,27 +16,13 @@ const TYPE_OF: Record<ValueSpec['kind'], PropertyType> = {
 	date: 'date',
 }
 
-export interface PropertyTypes {
-	types: Record<string, PropertyType>
-	// properties two schema types declare as different Obsidian types: left alone
-	conflicts: string[]
-}
-
-/** The Obsidian property type each schema field implies. */
-export function propertyTypes(registry: Registry): PropertyTypes {
+/** The Obsidian property type each property implies. */
+export function propertyTypes(registry: Registry): Record<string, PropertyType> {
 	const types: Record<string, PropertyType> = {}
-	const conflicts = new Set<string>()
-	const defs = [...Object.values(registry.types), ...(registry.common ? [registry.common] : [])]
-	for (const def of defs) {
-		for (const [key, field] of Object.entries(def.fields)) {
-			const type = TYPE_OF[field.spec.kind]
-			const prev = Object.prototype.hasOwnProperty.call(types, key) ? types[key] : undefined
-			if (prev && prev !== type) conflicts.add(key)
-			else types[key] = type
-		}
+	for (const [key, { spec }] of Object.entries(registry.properties)) {
+		if (!OWN.includes(key)) types[key] = TYPE_OF[spec.kind]
 	}
-	for (const key of [...conflicts, ...OWN]) delete types[key]
-	return { types, conflicts: [...conflicts].sort() }
+	return types
 }
 
 export interface TypeChange {

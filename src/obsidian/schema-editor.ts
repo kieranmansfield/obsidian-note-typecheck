@@ -9,7 +9,7 @@ import {
 	type SettingGroupItem,
 	stringifyYaml,
 } from 'obsidian'
-import { parseSchema } from '../core/schema'
+import { parseLegacySchema as parseSchema } from '../core/convert'
 import {
 	aliasesFromText,
 	describeForm,
