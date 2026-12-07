@@ -32,7 +32,60 @@ book:
     started: [start_date]
 ```
 
-Field kinds: `string`, `number`, `boolean`, `date`, `enum`, `link`, `list`.
+Field kinds: `string`, `number`, `boolean`, `date`, `enum`, `link`, `list`, plus your own [kinds](#kinds).
+
+`link: person` records that the link should point at a `person` note. That target type is not checked yet; only the link's form is.
+
+A text field can take a `pattern`, a regular expression the whole value must match:
+
+```yaml
+isbn: { string: true, pattern: '97[89]\d{10}' }
+```
+
+A mismatch has no automatic fix, apart from trimming stray whitespace. A schema error reports a pattern that doesn't compile.
+
+### Kinds
+
+`kinds` is reserved: it names value kinds to reuse, written like a field without `required` or `default`. A kind can build on one declared above it.
+
+```yaml
+kinds:
+  latlng: { string: true, pattern: '-?\d+(\.\d+)?, ?-?\d+(\.\d+)?' }
+  latitude: { number: [-90, 90] }
+
+place:
+  fields:
+    coords: latlng # shorthand
+    home: { latlng: true, required: true }
+    stops: { list: latlng }
+    lat: latitude
+```
+
+Separate latitude and longitude fields need no regex: a number range checks them, and fixes `"51.5"` to `51.5`.
+
+### Extending a type
+
+`extends` names one parent type. The child gets the parent's fields, aliases and `strict`, and its own declarations win; `folder` is not inherited. Chains work (`comic` → `book` → `media`); a cycle or an unknown parent is a schema error.
+
+```yaml
+media:
+  fields:
+    title: { string: true, required: true }
+    rating: { number: [1, 5] }
+
+book:
+  extends: media
+  folder: Books
+  fields:
+    author: { link: person, required: true }
+
+comic:
+  extends: book
+  fields:
+    format: { enum: [comic], required: true } # a fixed value
+```
+
+A note says `type: comic` and is checked against all three. A required enum with one value is a fixed value: if it's missing, "Fix all safe" fills it in.
 
 ### Common fields
 
@@ -75,15 +128,24 @@ Note: YAML parsers cap alias use. Anchor shapes (`&text`, `*text`), not whole ty
 | `author: [[Jane]]` unquoted (a nested list)  | `"[[Jane]]"`            | yes                       |
 | `start_date:` (a declared alias)             | rename to `started`     | yes                       |
 | `type: Book`, `type: [Book]`                 | `book`, `[book]`        | yes                       |
+| Missing required one-value enum              | insert that value       | yes                       |
 | Missing required field with a `default`      | insert the default      | no (suggested)            |
+| `isbn: 9780306406157` (a number, `pattern`)  | `"9780306406157"`       | yes                       |
 | Untyped note in a type's `folder`            | set the type            | no (suggested)            |
 | `started: 12/03/2024`, out-of-range, typos   | none: fix by hand       | no                        |
+| Text that doesn't match its `pattern`        | none: fix by hand       | no                        |
 
 Undo: the core **File recovery** plugin keeps snapshots of changed files.
 
 ## Settings
 
 - **Schema file**: the YAML schema, picked from the vault's `.yaml` files.
+- **Schema editor**: types, fields, aliases, common fields and kinds, edited in pages. The YAML file stays the source of truth, and you can keep editing it by hand or by script:
+  - Each change rewrites only the entry it touches, about half a second after you stop typing. Comments and formatting in every other entry stay byte for byte.
+  - Editing an entry that holds comments asks first, because rewriting it drops them.
+  - An entry that uses YAML anchors, aliases or merge keys (`&x`, `*x`, `<<:`) is read-only here, since rewriting it would break the anchor. So is a field written in a shape the page can't show.
+  - If the file's copy of an entry changed since the page opened (by hand, a script or sync), nothing is written: the page reloads and says so.
+  - Changes to the file elsewhere show up in the page as they happen.
 - **Type properties**: the frontmatter keys that name a note's types, comma-separated (default `type`). Suggests property names used in the vault.
 - **Strictness**: `strict` (unknown fields are errors), `standard` (hints), `loose` (ignored).
 - **Ignore**: globs to skip (`Archive`, `**/Templates`). Dot-folders are always skipped.

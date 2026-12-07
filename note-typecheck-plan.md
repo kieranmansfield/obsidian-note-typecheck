@@ -141,8 +141,8 @@ Each step is useful on its own.
 
 1. Repo name and location (e.g. `~/Developer/note-typecheck`).
 2. Test runner: Vitest (proposed).
-3. Schema editing: YAML only for v1, or also a settings-UI editor? Proposed: YAML only.
-4. Type inheritance (`extends`): skip for v1, add when needed.
+3. Schema editing: **decided 2026-12-07**: a settings-UI editor over the YAML file, which stays the source of truth. It rewrites one top-level entry per change; entries with anchors are read-only.
+4. Type inheritance (`extends`): **decided 2026-12-07**: one parent per type; fields, aliases and `strict` inherited, `folder` not. Subtypes count as their parent: link checks (step 4) accept a `comic` where a `book` is asked for, and generated Bases (step 6) for `book` include comics.
 5. Plugin display name (must not contain "Obsidian").
 
 ## 6. Next step

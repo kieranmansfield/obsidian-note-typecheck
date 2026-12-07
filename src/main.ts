@@ -13,6 +13,7 @@ import {
 	typeChanges,
 } from './core/property-types'
 import { REPORT_VIEW, type Report, ReportView } from './obsidian/report-view'
+import { SchemaStore } from './obsidian/schema-editor'
 import { DEFAULT_SETTINGS, type Settings, SettingsTab } from './obsidian/settings'
 
 const EXAMPLE_SCHEMA = `# Note Typecheck schema. Each top-level key is a type name.
@@ -40,9 +41,25 @@ export default class NoteTypecheckPlugin extends Plugin {
 	settings: Settings = DEFAULT_SETTINGS
 	report: Report | null = null
 
+	schema = new SchemaStore(this.app, () => this.settings.schemaPath)
+
 	async onload(): Promise<void> {
 		await this.loadSettings()
-		this.addSettingTab(new SettingsTab(this.app, this))
+		const tab = new SettingsTab(this.app, this)
+		this.addSettingTab(tab)
+		// The settings page mirrors the schema file, including edits made outside it.
+		this.schema.onChange = () => tab.update()
+		const isSchema = (path: string) => path === normalizePath(this.settings.schemaPath)
+		const reload = (path: string) => {
+			if (isSchema(path)) void this.schema.load()
+		}
+		this.app.workspace.onLayoutReady(() => {
+			void this.schema.load()
+			this.registerEvent(this.app.vault.on('modify', (f) => reload(f.path)))
+			this.registerEvent(this.app.vault.on('create', (f) => reload(f.path)))
+			this.registerEvent(this.app.vault.on('delete', (f) => reload(f.path)))
+			this.registerEvent(this.app.vault.on('rename', (f, old) => (reload(f.path), reload(old))))
+		})
 		this.registerView(REPORT_VIEW, (leaf) => new ReportView(leaf, this))
 
 		this.addCommand({

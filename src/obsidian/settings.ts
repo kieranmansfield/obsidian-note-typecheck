@@ -8,6 +8,7 @@ import {
 } from 'obsidian'
 import type { Strictness } from '../core/types'
 import type NoteTypecheckPlugin from '../main'
+import { getSchemaValue, isSchemaKey, schemaPage, setSchemaValue } from './schema-editor'
 
 export interface Settings {
 	schemaPath: string
@@ -111,7 +112,7 @@ export class SettingsTab extends PluginSettingTab {
 		super(app, plugin)
 	}
 
-	getSettingDefinitions(): SettingDefinitionItem<Key>[] {
+	getSettingDefinitions(): SettingDefinitionItem<string>[] {
 		return [
 			{
 				name: 'Schema file',
@@ -123,6 +124,12 @@ export class SettingsTab extends PluginSettingTab {
 					filter: extension('yaml', 'yml'),
 				},
 			},
+			schemaPage(this.plugin.schema, {
+				app: this.app,
+				path: this.plugin.settings.schemaPath,
+				update: () => this.update(),
+				createExample: () => this.plugin.createExampleSchema(),
+			}),
 			{
 				name: 'Type properties',
 				desc: 'Frontmatter properties that name a note’s types, comma-separated. The first is the note’s own type; others (e.g. format) add any schema type their value names.',
@@ -190,14 +197,26 @@ export class SettingsTab extends PluginSettingTab {
 	}
 
 	getControlValue(key: string): unknown {
+		if (isSchemaKey(key)) return getSchemaValue(this.plugin.schema, key)
 		const value = this.plugin.settings[key as Key]
 		return Array.isArray(value) ? value.join(key === 'ignore' ? '\n' : ', ') : value
 	}
 
+	// fallow-ignore-next-line complexity -- Obsidian UI glue; tests cover src/core only
 	async setControlValue(key: string, value: unknown): Promise<void> {
+		if (isSchemaKey(key)) {
+			if (await setSchemaValue(this.plugin.schema, key, value)) this.update()
+			return
+		}
 		if (!Object.prototype.hasOwnProperty.call(PARSE, key)) return
 		const settings = this.plugin.settings as Record<Key, unknown>
 		settings[key as Key] = PARSE[key as Key](String(value))
 		await this.plugin.saveSettings()
+		if (key === 'schemaPath') await this.plugin.schema.load()
+	}
+
+	hide(): void {
+		void this.plugin.schema.flush()
+		super.hide()
 	}
 }
